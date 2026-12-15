@@ -1,0 +1,14 @@
+bacnet-server (com.monindo.protocol:bacnet-server)
+Copyright (C) 2026 Arnaud Rolly
+Licensed under the GNU Affero General Public License, version 3 only (see LICENSE).
+
+This product contains no third-party code. At runtime it requires bacnet-common
+(com.monindo.protocol:bacnet-common), part of the same project under the same licence; its NOTICE lists the
+material that project uses.
+
+The TEST SUITE uses test data from the bacnet-common test-jar (com.monindo.protocol:bacnet-common, classifier
+tests): registries, fuzz regression cases and test scenarios. That data is not in the library jar of this
+product. The NOTICE of bacnet-common describes it, including the third-party material it contains.
+
+BACnet is a registered trademark of ASHRAE. This project is not affiliated with or endorsed by ASHRAE.
+No text of ANSI/ASHRAE Standard 135 is reproduced in this repository.

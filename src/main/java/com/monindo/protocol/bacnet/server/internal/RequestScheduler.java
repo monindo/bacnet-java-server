@@ -1,0 +1,144 @@
+package com.monindo.protocol.bacnet.server.internal;
+
+import com.monindo.protocol.bacnet.BACnetAddress;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ThreadFactory;
+
+/**
+ * The bounded queue of confirmed requests and the workers that execute them. A request that calls application code (a
+ * write, a device management action, an object creation...) runs in the order received from its peer, one per peer,
+ * and such requests never hold every worker: with more than one worker, one is always free for reads. With one worker,
+ * execution is strictly in the order received.
+ */
+final class RequestScheduler {
+
+    private record Job(BACnetAddress peer, boolean gated, Runnable task) {
+    }
+
+    private final int capacity;
+    private final int workerCount;
+    /** The most requests that call application code at once. */
+    private final int maxGated;
+    private final Object lock = new Object();
+    private final LinkedList<Job> queue = new LinkedList<>();
+    private final Set<BACnetAddress> busy = new HashSet<>();
+    private final List<Thread> workers = new ArrayList<>();
+    private int gated;
+    private boolean stopped;
+
+    RequestScheduler(int capacity, int workerCount) {
+        this.capacity = capacity;
+        this.workerCount = workerCount;
+        this.maxGated = Math.max(1, workerCount - 1);
+    }
+
+    /**
+     * Creates and starts the workers.
+     *
+     * @return {@code false} when the thread factory gave no thread; none runs then
+     */
+    boolean start(ThreadFactory factory) {
+        synchronized (lock) {
+            for (int i = 0; i < workerCount; i++) {
+                Thread t = factory.newThread(this::work);
+                if (t == null) {
+                    workers.clear();
+                    return false;
+                }
+                workers.add(t);
+            }
+            workers.forEach(Thread::start);
+            return true;
+        }
+    }
+
+    /** Queues a request; {@code false} when the queue is full or the scheduler is stopped. */
+    boolean offer(BACnetAddress peer, boolean callsApplication, Runnable task) {
+        synchronized (lock) {
+            if (stopped || queue.size() >= capacity) {
+                return false;
+            }
+            queue.add(new Job(peer, callsApplication, task));
+            lock.notifyAll();
+            return true;
+        }
+    }
+
+    /** Stops the workers and drops what is queued. Waits for a running request, up to two seconds in all. */
+    void stop() {
+        List<Thread> running;
+        synchronized (lock) {
+            stopped = true;
+            queue.clear();
+            running = List.copyOf(workers);
+            lock.notifyAll();
+        }
+        running.forEach(Thread::interrupt);
+        long deadline = System.nanoTime() + 2_000_000_000L;
+        for (Thread t : running) {
+            long left = (deadline - System.nanoTime()) / 1_000_000;
+            if (t != Thread.currentThread() && left > 0) {
+                try {
+                    t.join(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private void work() {
+        while (true) {
+            Job job;
+            synchronized (lock) {
+                job = next();
+                while (job == null && !stopped) {
+                    try {
+                        lock.wait();
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    job = next();
+                }
+                if (stopped) {
+                    return;
+                }
+            }
+            try {
+                job.task().run();
+            } finally {
+                if (job.gated()) {
+                    synchronized (lock) {
+                        gated--;
+                        busy.remove(job.peer());
+                        lock.notifyAll();
+                    }
+                }
+            }
+        }
+    }
+
+    /** The oldest request that may run now, or {@code null}. Lock held. */
+    private Job next() {
+        for (Iterator<Job> it = queue.iterator(); it.hasNext(); ) {
+            Job job = it.next();
+            if (!job.gated()) {
+                it.remove();
+                return job;
+            }
+            if (gated < maxGated && !busy.contains(job.peer())) {
+                it.remove();
+                gated++;
+                busy.add(job.peer());
+                return job;
+            }
+        }
+        return null;
+    }
+}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SpotBugs + FindSecBugs exclusions. Every entry names its classes and bug pattern and says why it is safe.
+  Listed and reviewed in internal/security/SECURITY_TEST_RESULTS.md.
+  Exclusion ids are shared by bacnet-common, bacnet-client and bacnet-server; each repository keeps the
+  entries that concern its own classes. Adding, widening or removing an entry
+  is an approval gate (see AGENTS.md): add nothing without a justification here.
+-->
+<FindBugsFilter>
+
+    <!-- No exclusion: the server code has no SpotBugs finding to exclude. -->
+
+</FindBugsFilter>

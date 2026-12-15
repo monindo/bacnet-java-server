@@ -1,0 +1,132 @@
+# API
+
+The server API is in `com.monindo.protocol.bacnet.server` (`BACnetServer`, `LocalObject`, `ServerLimits`,
+`WritePolicy`, `RemoteWrite`, `DeviceControlPolicy`, `RemoteDeviceControl`, `TimeSynchronization`,
+`ObjectManagementPolicy`, `RemoteObjectManagement`, `FileWritePolicy`, `RemoteFileWrite`,
+`AlarmAcknowledgementPolicy`, `RemoteAlarmAcknowledgement`, `ServerStatistics`); the values, identifiers, exceptions and diagnostics types it uses
+come from bacnet-common (`com.monindo.protocol.bacnet`, `com.monindo.protocol.bacnet.diagnostics`), which the server
+module requires transitively. The example below is compiled by `DocExamplesTest`, so it stays in step with the API.
+
+## Starting a server
+
+```java
+BACnetServer server = BACnetServer.builder()
+        .device(1234, "Gateway")
+        .vendor(999, "Example")
+        .bindAddress(InetAddress.getByName("192.0.2.5"))        // required: no default interface
+        .writePolicy(WritePolicy.fromAddresses(Set.of(supervisor))) // default: WritePolicy.denyAll()
+        .writeListener(w -> plc.apply(w.object(), w.value()))      // runs on the callback executor
+        .build();
+server.addObject(LocalObject.analogInput(1, "Outside air").units(62).covIncrement(0.5f).build());
+server.addObject(LocalObject.analogOutput(1, "Valve").range(0f, 100f).build());
+server.start();
+server.updatePresentValue(ObjectIdentifier.of(ObjectType.ANALOG_INPUT, 1), new BACnetValue.Real(12.5f));
+```
+
+- `LocalObject`: analog, binary and multi-state input/output/value. Inputs are read-only (Present_Value writable
+  from the network only while Out_Of_Service); outputs are commandable; values are read-only unless `writable()` or
+  `commandable()`.
+- Local API: `addObject`, `removeObject`, `objects`, `presentValue`, `updatePresentValue` (non-commandable),
+  `command(oid, value, priority)` (commandable, NULL relinquishes), `setOutOfService`, `setReliability`,
+  `setOverridden`. Arguments are checked like network writes; errors throw `IllegalArgumentException` or
+  `IllegalStateException`.
+- `WritePolicy`: `denyAll()`, `allowAll()`, `fromAddresses(…)`, `and(…)`, or a lambda over `RemoteWrite` (time, peer,
+  object, property, value, priority). It runs on a request worker and can be called from several workers at once; an exception is a refusal.
+- `statistics()` returns a `ServerStatistics` record (datagrams, requests served, rejected, dropped, duplicates,
+  writes accepted and denied, I-Am sent, COV notifications, segmented responses, active subscriptions, objects,
+  device-control requests accepted and denied, time synchronisations received, object management, file writes and
+  alarm acknowledgements accepted and denied).
+
+## Device management
+
+DeviceCommunicationControl and ReinitializeDevice are refused (services/service-request-denied) until the application
+installs a `DeviceControlPolicy`. Only allow the peer that must be able to silence or restart the device:
+
+```java
+char[] password = loadPassword();                          // optional; 1..20 characters, clear text on the wire
+BACnetServer server = BACnetServer.builder()
+        // ... device, vendor, bind address as above
+        .deviceControlPolicy(DeviceControlPolicy.fromAddresses(Set.of(supervisor))) // default: denyAll()
+        .deviceControlPassword(password)                     // copied: clear your array afterwards
+        .reinitializeHandler(r -> restarter.request(r.state())) // after the SimpleACK; the server restarts nothing
+        .timeSyncListener(t -> clock.offer(t.date(), t.time(), t.utc())) // never answered, no clock set
+        .build();
+java.util.Arrays.fill(password, '\0');
+```
+
+- Order of checks: decode (Reject when malformed), then the policy (an exception is a refusal), then the password
+  when one is configured (security/password-failure). A refused peer does not learn whether its password was right.
+- `RemoteDeviceControl` is sealed: `CommunicationControl` (time, peer, `CommunicationState`, duration or null) and
+  `Reinitialize` (time, peer, `ReinitializedState`). The password is never part of it.
+- `CommunicationState` and `ReinitializedState` come from bacnet-common (`com.monindo.protocol.bacnet`), shared with
+  the client, which sends the same values.
+- `CommunicationState`: `ENABLED`; `INITIATION_DISABLED` (requests answered, Who-Is included; no COV notification,
+  no I-Have); `DISABLED` (everything but DCC and ReinitializeDevice dropped). A time duration (minutes) returns to
+  `ENABLED` when it expires. `communicationState()` reads it; `enableCommunication()` re-enables locally.
+- ReinitializeDevice: coldstart, warmstart and activate-changes reach the handler; backup and restore states get
+  services/optional-functionality-not-supported; without a handler every request is refused.
+
+## Object management, files, trend logs and alarms
+
+CreateObject and DeleteObject, AtomicWriteFile and AcknowledgeAlarm are refused until the application installs the
+matching policy; reads (AtomicReadFile, ReadRange, GetEventInformation, GetAlarmSummary, GetEnrollmentSummary) are
+answered like ReadProperty, to any peer:
+
+```java
+BACnetServer server = BACnetServer.builder()
+        .device(1234, "Gateway").vendor(999, "Example").bindAddress(InetAddress.getByName("192.0.2.5"))
+        .objectManagementPolicy(ObjectManagementPolicy.fromAddresses(Set.of(supervisor))) // default: denyAll()
+        .fileWritePolicy(FileWritePolicy.fromAddresses(Set.of(supervisor)))               // default: denyAll()
+        .alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy.allowAll())               // default: denyAll()
+        .build();
+ObjectIdentifier log = ObjectIdentifier.of(ObjectType.TREND_LOG, 1);
+ObjectIdentifier supply = ObjectIdentifier.of(ObjectType.ANALOG_INPUT, 2);
+server.addObject(LocalObject.trendLog(1, "Outside air log").bufferSize(1440).build());
+server.addObject(LocalObject.file(1, "Config").fileType("text/plain").maxFileSize(4096).build());
+server.addObject(LocalObject.analogInput(2, "Supply temperature")
+        .eventReporting(LocalObject.EventReporting.alarm(1, EventType.OUT_OF_RANGE, 100)).build());
+server.start();
+server.logRecord(log, Instant.now(), new BACnetValue.Real(12.5f));
+server.setEventState(supply, EventState.HIGH_LIMIT, Instant.now());
+```
+
+- Each policy has `denyAll()`, `allowAll()`, `fromAddresses(…)`, `and(…)`, or a lambda over the request record
+  (`RemoteObjectManagement.Create` or `.Delete`, `RemoteFileWrite`, `RemoteAlarmAcknowledgement`). It runs before any
+  object-model check, on a request worker; an exception is a refusal. The Device object is never deleted. Listeners
+  (`objectManagementListener`, `fileWriteListener`, `alarmAcknowledgementListener`) run on the callback executor.
+- CreateObject creates analog, binary and multi-state values, writable through the `WritePolicy`; initial values may
+  set Object_Name, Present_Value, Description, Out_Of_Service, Units and COV_Increment (analog), Number_Of_States
+  (multi-state). An object without a name gets `<type>-<instance>`.
+- `LocalObject.file(…)`: stream access, held in memory; `fileType`, `readOnly`, `maxFileSize` (at most
+  `ServerLimits.maxFileSize`), `content`. `fileContent(oid)` and `setFileContent(oid, bytes)` read and replace it.
+- `LocalObject.trendLog(…)`: `bufferSize` (at most `ServerLimits.maxLogBufferSize`), `stopWhenFull`. The application
+  adds records with `logRecord(oid, time, value)` (boolean, real, enumerated, unsigned, signed, bit string or null;
+  a variant takes the status flags of the logged object); Log_Buffer is read with ReadRange only.
+  `logDeviceObjectProperty(oid, property)` makes the server sample a property of one of its own objects: with
+  `logInterval(Duration)` (1 s to 1 day, at least `ServerLimits.minLogIntervalSeconds`) on its one-second tick, aligned
+  with `alignIntervals(offset)`, inside `logWindow(start, stop)`; without an interval when the network writes Trigger.
+  The network can write Enable, Stop_When_Full, Buffer_Size, Record_Count (0 purges), Log_Interval, Start_Time, Stop_Time
+  and Trigger when the `WritePolicy` permits it. Disabling and purging add a log-status record; a source that cannot be
+  read adds one failure record per run.
+- `eventReporting(LocalObject.EventReporting)` on a point object adds the event properties. The application sets the
+  state with `setEventState(oid, state, time)`; the server sends no notification. Times are converted to the
+  server's local time zone.
+- `outOfRange(new LocalObject.OutOfRange(high, low, deadband, highEnabled, lowEnabled, timeDelaySeconds))` on an analog
+  point with event reporting makes the server set Event_State from Present_Value: above High_Limit is
+  high-limit, below Low_Limit low-limit, back to normal once Present_Value crosses the limit by Deadband, every change
+  held for Time_Delay seconds (checked once a second). The five limit properties and Event_Detection_Enable are
+  writable when the `WritePolicy` permits it. A state the application forces (fault, offnormal) is left alone.
+
+## Changes across restarts
+
+By default, nothing that a client changes survives a restart. To keep it, give the builder a `StateStore`.
+See [how to keep changes across restarts](persist-state.md).
+
+## Diagnostics
+
+`diagnosticListener(event -> …)` receives `DiagnosticEvent`s (time, kind, severity, peer, detail), including the
+`WRITE_ACCEPTED`, `WRITE_DENIED`, `DEVICE_CONTROL_ACCEPTED`, `DEVICE_CONTROL_DENIED`, `OBJECT_MANAGEMENT_*`,
+`FILE_WRITE_*`, `ALARM_ACK_*`, `SERVICE_ACCEPTED`, `SERVICE_DENIED` and `NON_STANDARD_ENCODING` audit events (never
+with a password). Without a listener, events go to `System.Logger`
+"com.monindo.protocol.bacnet". Event details are bounded and escaped; each kind is rate-limited
+(`ServerLimits.maxDiagnosticEventsPerSecond`).
