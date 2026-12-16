@@ -4,8 +4,9 @@ The server API is in `com.monindo.protocol.bacnet.server` (`BACnetServer`, `Loca
 `WritePolicy`, `RemoteWrite`, `DeviceControlPolicy`, `RemoteDeviceControl`, `TimeSynchronization`,
 `ObjectManagementPolicy`, `RemoteObjectManagement`, `FileWritePolicy`, `RemoteFileWrite`,
 `AlarmAcknowledgementPolicy`, `RemoteAlarmAcknowledgement`, `ServerStatistics`); the values, identifiers, exceptions and diagnostics types it uses
-come from bacnet-common (`com.monindo.protocol.bacnet`, `com.monindo.protocol.bacnet.diagnostics`), which the server
-module requires transitively. The example below is compiled by `DocExamplesTest`, so it stays in step with the API.
+come from bacnet-java-common (`com.monindo.protocol.bacnet`, `com.monindo.protocol.bacnet.diagnostics`), which the
+server module requires transitively. The example below is compiled by `DocExamplesTest`, so it stays in step with the
+API.
 
 ## Starting a server
 
@@ -58,8 +59,8 @@ java.util.Arrays.fill(password, '\0');
   when one is configured (security/password-failure). A refused peer does not learn whether its password was right.
 - `RemoteDeviceControl` is sealed: `CommunicationControl` (time, peer, `CommunicationState`, duration or null) and
   `Reinitialize` (time, peer, `ReinitializedState`). The password is never part of it.
-- `CommunicationState` and `ReinitializedState` come from bacnet-common (`com.monindo.protocol.bacnet`), shared with
-  the client, which sends the same values.
+- `CommunicationState` and `ReinitializedState` come from bacnet-java-common (`com.monindo.protocol.bacnet`), shared
+  with the client, which sends the same values.
 - `CommunicationState`: `ENABLED`; `INITIATION_DISABLED` (requests answered, Who-Is included; no COV notification,
   no I-Have); `DISABLED` (everything but DCC and ReinitializeDevice dropped). A time duration (minutes) returns to
   `ENABLED` when it expires. `communicationState()` reads it; `enableCommunication()` re-enables locally.

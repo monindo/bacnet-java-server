@@ -14,7 +14,7 @@ Include in your report:
 
 Do not test on an installation that you do not own. Remove passwords, private keys and site data from captures.
 
-One report is enough for bacnet-common, bacnet-client and bacnet-server: the same team maintains them.
+One report is enough for bacnet-java-common, bacnet-java-client and bacnet-java-server: the same team maintains them.
 
 ## What happens next
 

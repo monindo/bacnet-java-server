@@ -4,7 +4,7 @@
 
     <groupId>com.monindo.protocol</groupId>
     <artifactId>bacnet-server</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
     <packaging>jar</packaging>
 
     <name>bacnet-server</name>
@@ -22,7 +22,7 @@
         <connection>scm:git:https://github.com/monindo/bacnet-java-server.git</connection>
         <developerConnection>scm:git:https://github.com/monindo/bacnet-java-server.git</developerConnection>
         <url>https://github.com/monindo/bacnet-java-server</url>
-        <tag>v0.1.0</tag>
+        <tag>v0.1.1</tag>
     </scm>
 
     <properties>
@@ -31,15 +31,15 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <!-- Reproducible builds: fixed entry timestamps in the JAR. -->
-        <project.build.outputTimestamp>2026-12-15T20:55:33Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-16T07:19:55Z</project.build.outputTimestamp>
 
         <!-- Knowledge base used by the KB-backed tests (internal/bacnet/knowledge-base-consumption.md). -->
         <bacnet.kb.dir>${project.basedir}/../bacnet-specs/knowledge-base</bacnet.kb.dir>
         <bacnet.kb.optional>false</bacnet.kb.optional>
 
         <!-- Sibling modules (build order: bacnet-common, bacnet-client, bacnet-server). -->
-        <bacnet-common.version>0.1.0</bacnet-common.version>
-        <bacnet-client.version>0.1.0</bacnet-client.version>
+        <bacnet-common.version>0.1.1</bacnet-common.version>
+        <bacnet-client.version>0.1.1</bacnet-client.version>
         <!-- Test dependencies (test scope only). -->
         <junit.version>6.0.3</junit.version>
         <assertj.version>3.27.7</assertj.version>
@@ -115,6 +115,21 @@
     </dependencies>
 
     <build>
+        <!-- Each published jar carries the licence and the notice in META-INF. -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}</directory>
+                <targetPath>META-INF</targetPath>
+                <includes>
+                    <include>LICENSE</include>
+                    <include>NOTICE</include>
+                </includes>
+            </resource>
+        </resources>
+
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -397,6 +412,33 @@
                                 <goals>
                                     <goal>jar-no-fork</goal>
                                 </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- The javadoc jar carries the licence and the notice in META-INF, as the other jars do. -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-resources-plugin</artifactId>
+                        <version>${maven-resources-plugin.version}</version>
+                        <executions>
+                            <execution>
+                                <id>javadoc-licence</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>copy-resources</goal>
+                                </goals>
+                                <configuration>
+                                    <outputDirectory>${project.build.directory}/reports/apidocs/META-INF</outputDirectory>
+                                    <resources>
+                                        <resource>
+                                            <directory>${project.basedir}</directory>
+                                            <includes>
+                                                <include>LICENSE</include>
+                                                <include>NOTICE</include>
+                                            </includes>
+                                        </resource>
+                                    </resources>
+                                </configuration>
                             </execution>
                         </executions>
                     </plugin>

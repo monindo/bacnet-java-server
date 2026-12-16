@@ -1,7 +1,7 @@
 # Architecture
 
-bacnet-server is the BACnet/IP server. It runs on bacnet-common's codecs, transport and transaction state machine
-(see `bacnet-java-common/docs/bacnet/architecture.md`, which also lists the modules and their exports).
+bacnet-java-server is the BACnet/IP server. It runs on bacnet-java-common's codecs, transport and transaction state
+machine (see `bacnet-java-common/docs/bacnet/architecture.md`, which also lists the modules and their exports).
 
 ## Layers
 
@@ -18,7 +18,7 @@ application ──► BACnetServer (API: objects, local commands, WritePolicy, w
                    │                  object creation, Network Port
                    │                  CovEngine, SegmentSender, ResponseCache      .server.internal  internal
                    ▼
-               bacnet-common: request decoders and ACK encoders per service family, codecs, transport, TSM
+               bacnet-java-common: request decoders and ACK encoders per service family, codecs, transport, TSM
 ```
 
 - **Node**: the server runs on a `BACnetNode`, its own or one [shared with a client](run-on-a-node.md). The node holds the

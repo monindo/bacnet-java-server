@@ -1,75 +1,117 @@
-# bacnet-server
+# bacnet-java-server
 
-A BACnet **server** library for Java 21 or later: it publishes the points of your application as BACnet objects. Its
-only runtime dependency is bacnet-common (same project, same licence). Licence: AGPL-3.0-only (see [LICENSE](LICENSE)
-and [NOTICE](NOTICE)).
+A BACnet server library for Java. It publishes the points of your application as BACnet objects over BACnet/IP,
+BACnet/IPv6 and BACnet/SC. It is part of the [Monindo protocol libraries](#monindo-protocol-libraries).
 
-The library has three repositories:
+`com.monindo.protocol:bacnet-server` · Java 21 or later · AGPL-3.0-only · no runtime dependency outside the JDK and
+bacnet-java-common
 
-| Repository | Maven artifact | Content |
-|---|---|---|
-| bacnet-java-common | `com.monindo.protocol:bacnet-common` | values, identifiers, exceptions, enumerations; codecs, transports, transaction state machine; the node that a client and a server share |
-| bacnet-java-client | `com.monindo.protocol:bacnet-client` | the client (`BACnetClient`) |
-| bacnet-java-server | `com.monindo.protocol:bacnet-server` | the server (`BACnetServer`) |
+**Tested with four independent BACnet clients, and with 148 standard test cases:** 145 pass, and the other 3 show a
+behaviour that the standard permits. See the [compatibility matrix](docs/bacnet/compatibility.md).
 
-Status: in development, no stable version yet.
+## Good at
 
-## What it does
+- A Device object and analog, binary and multi-state input, output and value objects, with the standard properties
+  of each type, a 16-slot priority array and relinquish. You can
+  [add proprietary properties and object types](docs/bacnet/add-proprietary-properties.md).
+- ReadProperty, ReadPropertyMultiple, WriteProperty and WritePropertyMultiple, Who-Is and Who-Has, SubscribeCOV and
+  SubscribeCOVProperty, segmented requests and answers.
+- File objects, Trend Logs, event states and alarm summaries, CreateObject and DeleteObject.
+- BACnet/IP, BACnet/IPv6 and BACnet/SC. On BACnet/SC, the server can also be the hub and accept direct connections.
+- Safe defaults: writes, device control, object management, file writes and alarm acknowledgements from the network
+  are refused until your application installs a policy. Each accepted or refused write raises an audit event.
+- The server can [share one port with a client](docs/bacnet/run-on-a-node.md), and can
+  [keep the changes of clients across restarts](docs/bacnet/persist-state.md).
 
-- `BACnetServer`, on its own socket or on [a node that it shares with a client](docs/bacnet/run-on-a-node.md): a Device
-  object and analog, binary and multi-state input, output and value objects with the standard properties of each type.
-  You can [add proprietary properties and object types](docs/bacnet/add-proprietary-properties.md).
-- BACnet/IP (IPv4), BACnet/IPv6 and BACnet/SC. On BACnet/SC, the server can also run the hub function and accept direct
-  connections.
-- ReadProperty, ReadPropertyMultiple (ALL, REQUIRED, OPTIONAL), WriteProperty, WritePropertyMultiple, with array
-  indexes and a 16-slot priority array with relinquish.
-- Who-Is → I-Am and Who-Has → I-Have, rate-limited; SubscribeCOV and SubscribeCOVProperty with confirmed or
-  unconfirmed notifications.
-- AddListElement, RemoveListElement, SubscribeCOVPropertyMultiple, PrivateTransfer, TextMessage,
-  LifeSafetyOperation, WriteGroup, Who-Am-I, You-Are, audit services and AuthRequest; each one that changes or delivers
-  something is **not executed** until the application installs a policy or handler.
-- Segmented requests and responses; a retransmitted request is executed once (you can
-  [allow long reads to run again](docs/bacnet/configuration.md#repeated-long-reads)); any service it does not execute
-  gets a Reject.
-- CreateObject and DeleteObject, AtomicWriteFile and AcknowledgeAlarm, each **denied** until the application installs
-  its policy; File objects (AtomicReadFile, stream access, in memory), Trend Logs fed by the application or sampled by the
-  server (ReadRange), event states set by the application or by the out-of-range algorithm (GetEventInformation,
-  GetAlarmSummary, GetEnrollmentSummary); no event notification is sent.
-- DeviceCommunicationControl and ReinitializeDevice, **denied** until the application installs a
-  `DeviceControlPolicy` (then an optional password); the server never restarts anything itself, it hands
-  ReinitializeDevice to an application handler. TimeSynchronization goes to an optional listener and is never answered.
-- **Writes from the network are denied** until the application installs a `WritePolicy`; every accepted or refused
-  write raises an audit event (`WRITE_ACCEPTED`, `WRITE_DENIED`).
-- Changes from clients can survive a restart when the application gives the server
-  [a store](docs/bacnet/persist-state.md).
+## Good to know
 
-Not implemented: event and acknowledgement notifications, Notification Class objects, record file access, backup and
-restore.
+- Version 0.x: the API can change before 1.0.
+- The tests use software implementations only. Test the server with your clients before you rely on it.
+- Not implemented: event and acknowledgement notifications, Notification Class objects, record file access, backup
+  and restore. There is no MS/TP data link and no routing.
+- Some services do nothing until your application installs a handler: list changes, PrivateTransfer, TextMessage,
+  LifeSafetyOperation, WriteGroup and others. See [Handle services](docs/bacnet/handle-services.md).
+- The server never restarts anything itself: it hands ReinitializeDevice to your handler.
+- A retransmitted request is executed once. A service that the server does not execute gets a Reject.
 
-## Example
+## Quick start
 
-[The API page](docs/bacnet/api.md#starting-a-server) shows how to build a server, publish objects and permit writes.
-[The configuration page](docs/bacnet/configuration.md) lists every setting with its default.
-
-## Building
-
-You need JDK 21 or later and Maven 3.9 or later. Install bacnet-common and bacnet-client first (`mvn -B install` in
-`../bacnet-java-common`, then in `../bacnet-java-client`). Only the tests use the client.
-
+```java
+BACnetServer server = BACnetServer.builder()
+        .device(1234, "Gateway")
+        .vendor(999, "Example")
+        .bindAddress(InetAddress.getByName("192.0.2.5"))            // required: no default interface
+        .writePolicy(WritePolicy.fromAddresses(Set.of(supervisor)))  // default: WritePolicy.denyAll()
+        .writeListener(w -> plc.apply(w.object(), w.value()))       // runs on the callback executor
+        .build();
+server.addObject(LocalObject.analogInput(1, "Outside air").units(62).covIncrement(0.5f).build());
+server.addObject(LocalObject.analogOutput(1, "Valve").range(0f, 100f).build());
+server.start();
+server.updatePresentValue(ObjectIdentifier.of(ObjectType.ANALOG_INPUT, 1), new BACnetValue.Real(12.5f));
 ```
+
+Clients can read both objects. Only the host `supervisor` can write. [The API page](docs/bacnet/api.md#starting-a-server)
+explains each part.
+
+## Documentation
+
+| You want to | Read |
+|---|---|
+| Start from zero | [API](docs/bacnet/api.md) |
+| Set an option | [Configuration](docs/bacnet/configuration.md) |
+| Accept list changes, messages and commands | [Handle services](docs/bacnet/handle-services.md) |
+| Keep the changes of clients across restarts | [Persist state](docs/bacnet/persist-state.md) |
+| Run a server and a client on one port | [Run on a node](docs/bacnet/run-on-a-node.md) |
+| Check a client or library | [Compatibility](docs/bacnet/compatibility.md) |
+| See every page | [Documentation](docs/README.md) |
+
+## Tested with
+
+The server was tested from 2026-12-05 to 2026-12-14, in containers on an isolated network, against unmodified
+third-party projects. No physical controller or workstation was tested.
+
+- Clients: the bacnet-stack 1.8.0-rc4 command-line tools, BACnet4J 7.0.0-SNAPSHOT, BACpypes3 0.1.1 and PLC4X
+  (PLC4Go).
+- Standard test cases: 145 of 148 pass. The other 3 show a behaviour that the standard permits.
+- BACnet/SC hub function: 38 of 38 test cases pass.
+
+The [compatibility matrix](docs/bacnet/compatibility.md) gives the result for each client and service.
+
+## Build
+
+You need JDK 21 or later and Maven 3.9 or later. Clone `bacnet-java-common`, `bacnet-java-client` and
+`bacnet-java-server` into the same parent directory. Build them in that order: only the tests of the server use the
+client. Run `mvn -B install` in the first two repositories, then this command in bacnet-java-server:
+
+```bash
 mvn -B verify
 ```
 
 ## Security
 
-BACnet/IP has no authentication and no encryption. Run this server only on a segmented building-automation network,
-and restrict the hosts that can reach the BACnet port with `peerFilter` and a host firewall. Writes, device control,
-object management, file writes and alarm acknowledgements from the network stay denied until your application
-installs a policy for them. The project does not claim IEC 62443 compliance or certification.
+BACnet/IP and BACnet/IPv6 have no authentication and no encryption. Use BACnet/SC when the network cannot be trusted.
+Otherwise, run this server only on a segmented building-automation network, and restrict the hosts that can reach the
+BACnet port with `peerFilter` and a host firewall. Writes, device control, object management, file writes and alarm
+acknowledgements from the network stay refused until your application installs a policy for them. The project does
+not claim IEC 62443 compliance or certification.
 
-To report a vulnerability, read [SECURITY.md](SECURITY.md).
+To report a vulnerability, read [SECURITY.md](SECURITY.md). To report a bug or ask for a feature, read
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Documentation
+## Monindo protocol libraries
 
-[docs/README.md](docs/README.md) lists every page. To build the project, report a bug or ask for a
-feature, read [CONTRIBUTING.md](CONTRIBUTING.md).
+Monindo publishes open-source Java libraries for building and industrial automation protocols. They share one
+design: Java 21 or later, no third-party runtime dependency in the core libraries, network writes refused by a server
+until the application allows them, and tests against independent third-party implementations.
+
+| Protocol | Shared layer | Client | Server | Other |
+|---|---|---|---|---|
+| BACnet | [bacnet-java-common](https://github.com/monindo/bacnet-java-common) | [bacnet-java-client](https://github.com/monindo/bacnet-java-client) | [bacnet-java-server](https://github.com/monindo/bacnet-java-server) | |
+| EtherNet/IP and CIP | [ethip-java-common](https://github.com/monindo/ethip-java-common) | [ethip-java-client](https://github.com/monindo/ethip-java-client) | [ethip-java-server](https://github.com/monindo/ethip-java-server) | |
+| Modbus | [modbus-java-common](https://github.com/monindo/modbus-java-common) | [modbus-java-client](https://github.com/monindo/modbus-java-client) | [modbus-java-server](https://github.com/monindo/modbus-java-server) | [modbus-java-serial](https://github.com/monindo/modbus-java-serial) (serial ports) |
+
+## Licence
+
+AGPL-3.0-only. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+BACnet is a registered trademark of ASHRAE. This project is not affiliated with or endorsed by ASHRAE.

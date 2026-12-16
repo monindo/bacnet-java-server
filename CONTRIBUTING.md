@@ -1,4 +1,4 @@
-# Build bacnet-server and report issues
+# Build bacnet-java-server and report issues
 
 ## Build from source
 
@@ -18,7 +18,7 @@ these steps stops the build.
 Run `mvn -B verify` in the repository.
 
 - The tests do not need a network. They use the loopback interface only.
-- The test data comes from the bacnet-common test-jar. Its files are copies of the project's reference data. Do
+- The test data comes from the bacnet-java-common test-jar. Its files are copies of the project's reference data. Do
   not edit them: the next release replaces them.
 - Some tests check the project's own records, which are not part of the source release. The build reports these
   tests as skipped.
