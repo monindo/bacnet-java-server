@@ -4,11 +4,12 @@
 
     <groupId>com.monindo.protocol</groupId>
     <artifactId>bacnet-server</artifactId>
-    <version>0.1.1</version>
+    <version>0.1.2</version>
     <packaging>jar</packaging>
 
     <name>bacnet-server</name>
     <description>BACnet server library for Java 21+: publish your application's points as BACnet objects over BACnet/IP, IPv6 and BACnet/SC. Network writes denied by default. No third-party runtime dependencies.</description>
+    <url>https://github.com/monindo/bacnet-java-server</url>
 
     <licenses>
         <license>
@@ -18,11 +19,19 @@
         </license>
     </licenses>
 
+    <developers>
+        <developer>
+            <name>Monindo</name>
+            <email>dev@monindo.com</email>
+            <organization>Monindo</organization>
+        </developer>
+    </developers>
+
     <scm>
         <connection>scm:git:https://github.com/monindo/bacnet-java-server.git</connection>
         <developerConnection>scm:git:https://github.com/monindo/bacnet-java-server.git</developerConnection>
         <url>https://github.com/monindo/bacnet-java-server</url>
-        <tag>v0.1.1</tag>
+        <tag>v0.1.2</tag>
     </scm>
 
     <properties>
@@ -31,15 +40,15 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <!-- Reproducible builds: fixed entry timestamps in the JAR. -->
-        <project.build.outputTimestamp>2026-12-16T07:19:55Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-16T13:21:01Z</project.build.outputTimestamp>
 
         <!-- Knowledge base used by the KB-backed tests (internal/bacnet/knowledge-base-consumption.md). -->
         <bacnet.kb.dir>${project.basedir}/../bacnet-specs/knowledge-base</bacnet.kb.dir>
         <bacnet.kb.optional>false</bacnet.kb.optional>
 
         <!-- Sibling modules (build order: bacnet-common, bacnet-client, bacnet-server). -->
-        <bacnet-common.version>0.1.1</bacnet-common.version>
-        <bacnet-client.version>0.1.1</bacnet-client.version>
+        <bacnet-common.version>0.1.2</bacnet-common.version>
+        <bacnet-client.version>0.1.2</bacnet-client.version>
         <!-- Test dependencies (test scope only). -->
         <junit.version>6.0.3</junit.version>
         <assertj.version>3.27.7</assertj.version>

@@ -1,0 +1,72 @@
+# Builds a public release for Maven Central. A published GitHub release starts it, or a manual run with the tag.
+# It does not sign and does not publish. It builds and tests the tag, deploys it to a local directory (Maven
+# repository layout with .md5 and .sha1 files) and keeps that directory as the artifact central-staging-<tag>.
+# The maintainer signs it with the release key and uploads it to the Central Portal.
+name: central
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, vX.Y.Z
+        required: true
+
+permissions:
+  contents: read
+  id-token: write       # build provenance
+  attestations: write
+
+env:
+  # The libraries of this product, in build order. They are released together, with the same tag.
+  REPOS: bacnet-java-common bacnet-java-client bacnet-java-server
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the libraries at the tag
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "the tag must be vX.Y.Z, got '$TAG'"; exit 1; }
+          for r in $REPOS; do
+            git clone -q --depth 1 --branch "$TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY_OWNER/$r.git" "$r"
+          done
+          self=${GITHUB_REPOSITORY#*/}
+          version=$(grep -m1 -o '<version>[^<]*</version>' "$self/pom.xml" | sed 's/<[^>]*>//g')
+          [ "v$version" = "$TAG" ] || { echo "$self: the pom version $version is not $TAG"; exit 1; }
+          echo "SELF=$self" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install the libraries that come before this one
+        run: |
+          set -euo pipefail
+          for r in $REPOS; do
+            [ "$r" != "$SELF" ] || break
+            (cd "$r" && mvn -B -ntp install -DskipTests -Djacoco.skip=true -Dspotbugs.skip=true)
+          done
+
+      - name: Build, test and deploy to the staging directory
+        working-directory: ${{ env.SELF }}
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Prelease deploy -DaltDeploymentRepository="staging::file://$GITHUB_WORKSPACE/staging"
+          find "$GITHUB_WORKSPACE/staging" -name 'maven-metadata*' -delete
+          find "$GITHUB_WORKSPACE/staging" -type f | sort
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: staging/**/*.jar
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: central-staging-${{ env.TAG }}
+          path: staging/
+          if-no-files-found: error
+          retention-days: 30
