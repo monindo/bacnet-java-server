@@ -20,6 +20,11 @@ import java.util.Objects;
 public record RemoteListChange(Instant time, BACnetAddress peer, ObjectIdentifier object, PropertyReference property,
                                BACnetValue elements, boolean removal) {
 
+    /**
+     * Checks the components.
+     *
+     * @throws NullPointerException if a component is {@code null}
+     */
     public RemoteListChange {
         Objects.requireNonNull(time, "time");
         Objects.requireNonNull(peer, "peer");

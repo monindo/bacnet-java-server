@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.FileWritePolicy;
 import com.monindo.protocol.bacnet.apdu.FileCodec;
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.BACnetError;
@@ -69,11 +70,15 @@ final class FileHandler extends ServiceHandler {
         if (!(req instanceof FileCodec.FileWriteRequest.Stream s)) {
             return error(invokeId, service, INVALID_FILE_ACCESS_METHOD);
         }
-        RemoteFileWrite request = new RemoteFileWrite(Instant.now(), source, s.file(), s.startPosition(), s.data());
+        RemoteFileWrite request = new RemoteFileWrite(Instant.now(), source, s.file(), s.startPosition(), s.data(),
+                requester(source));
         String what = "atomic-write-file " + s.file() + " " + s.data().length() + " octets at " + s.startPosition();
-        if (!permits(config.fileWritePolicy()::permits, request)) {
+        FileWritePolicy policy = config.fileWritePolicy();
+        String refused = refusal(policy::permits, request, "file-write policy", policy == FileWritePolicy.denyAll(),
+                source, request.requester() != null);
+        if (refused != null) {
             stats.fileWritesDenied.increment();
-            diagnostics.emit(Kind.FILE_WRITE_DENIED, source, what);
+            diagnostics.emit(Kind.FILE_WRITE_DENIED, source, what + ": " + refused);
             return error(invokeId, service, FILE_ACCESS_DENIED);
         }
         // The certificate files of the Network Port are not stored: they stay with its own store.
@@ -104,7 +109,7 @@ final class FileHandler extends ServiceHandler {
         Consumer<RemoteFileWrite> listener = config.fileWriteListener();
         if (listener != null) {
             RemoteFileWrite done = new RemoteFileWrite(request.time(), request.peer(), request.file(), at,
-                    request.data());
+                    request.data(), request.requester());
             callback(() -> listener.accept(done));
         }
         return new Answer(null, FileCodec.encodeAtomicWriteFileAck(true, at), null);

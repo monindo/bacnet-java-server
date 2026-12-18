@@ -13,12 +13,21 @@ import java.util.Objects;
  */
 public record StoredState(ObjectIdentifier object, byte[] state) {
 
+    /**
+     * Checks the components, and copies the state.
+     *
+     * @throws NullPointerException if a component is {@code null}
+     */
     public StoredState {
         Objects.requireNonNull(object, "object");
         state = Objects.requireNonNull(state, "state").clone();
     }
 
-    /** A copy of the octets. */
+    /**
+     * A copy of the octets.
+     *
+     * @return a copy of the state
+     */
     @Override
     public byte[] state() {
         return state.clone();

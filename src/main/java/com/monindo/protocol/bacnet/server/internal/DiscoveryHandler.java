@@ -96,7 +96,8 @@ final class DiscoveryHandler extends ServiceHandler {
 
     void broadcastIAm() {
         stats.iAmSent.increment();
-        outbox.sendToLocalNetwork(Frames.broadcast(false,
+        // a virtual device announces itself to the whole internetwork: its local network is inside the gateway
+        outbox.sendToLocalNetwork(Frames.broadcast(globalAnnouncements(),
                 new Apdu.UnconfirmedRequest(ServiceChoice.I_AM, iAmParameters())));
     }
 

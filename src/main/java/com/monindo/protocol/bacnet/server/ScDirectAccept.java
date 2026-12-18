@@ -9,7 +9,8 @@ import java.util.Objects;
 
 /**
  * Settings of the BACnet/SC direct-connection listener of a server (Annex AB.4): where it listens for other nodes that
- * want to connect to it directly instead of through the hub, and the {@code wss://} URIs it tells them. Immutable; build
+ * want to connect to it directly instead of through the hub, and the {@code wss://} URIs it tells them. Immutable;
+ * build
  * with {@link #builder(InetAddress, int)}. Give it to {@link BACnetServer.Builder#directConnect(ScDirectAccept)},
  * together with {@link BACnetServer.Builder#secureConnect}: the listener uses the node's credentials, so the same
  * certificate authorities and revocation list apply as for the hub connection. A server does not need a hub function to
@@ -20,8 +21,10 @@ import java.util.Objects;
  * (they are what the operator configures, for example a name or address on the other side of a firewall). With no
  * URI configured it answers with an empty list: it accepts direct connections but cannot say where.
  *
- * <p>Defaults: at most 16 simultaneous direct connections (a connection beyond the limit is closed without an answer; the
- * TCP peer filter of the server applies before the TLS handshake), the first message within 10 s. Without these settings
+ * <p>Defaults: at most 16 simultaneous direct connections (a connection beyond the limit is closed without an answer;
+ * the
+ * TCP peer filter of the server applies before the TLS handshake), the first message within 10 s. Without these
+ * settings
  * the server accepts no direct connection and refuses an Address-Resolution with NAK
  * OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED.
  */
@@ -63,8 +66,12 @@ public final class ScDirectAccept {
     }
 
     /**
+     * Starts the settings of a direct-connection listener.
+     *
      * @param bind the local address to listen on (choose it: there is no wildcard default)
      * @param port the TCP port, 1..65535 (the URIs to advertise name it, so an ephemeral port is not offered)
+     * @return a new builder
+     * @throws IllegalArgumentException if the port is out of range
      */
     public static Builder builder(InetAddress bind, int port) {
         Objects.requireNonNull(bind, "bind");
@@ -77,24 +84,47 @@ public final class ScDirectAccept {
         return b;
     }
 
-    /** The local address to listen on, as an IP literal. */
+    /**
+     * The local address to listen on, as an IP literal.
+     *
+     * @return the IP literal
+     */
     public String bindAddress() {
         return bindAddress;
     }
 
+    /**
+     * The TCP port of the listener.
+     *
+     * @return the port, 1 to 65535
+     */
     public int port() {
         return port;
     }
 
-    /** The {@code wss://} URIs returned to a node that asks for the address of this one; possibly none. */
+    /**
+     * The {@code wss://} URIs returned to a node that asks for the address of this one; possibly none.
+     *
+     * @return the URIs, in an unmodifiable list
+     */
     public List<URI> advertisedUris() {
         return advertisedUris;
     }
 
+    /**
+     * The largest number of direct connections at the same time.
+     *
+     * @return 1 to 256; default 16
+     */
     public int maxConnections() {
         return maxConnections;
     }
 
+    /**
+     * The time that a new connection has to send its Connect-Request.
+     *
+     * @return 5 s to 300 s; default 10 s
+     */
     public Duration connectWait() {
         return connectWait;
     }
@@ -110,24 +140,46 @@ public final class ScDirectAccept {
         private Builder() {
         }
 
-        /** The {@code wss://} URIs to give in an Address-Resolution-ACK, at most 8; default none. */
+        /**
+         * The {@code wss://} URIs to give in an Address-Resolution-ACK, at most 8; default none.
+         *
+         * @param uris the URIs, each {@code wss://host[:port][/path]}, at most 512 characters
+         * @return this builder
+         */
         public Builder advertisedUris(List<URI> uris) {
             this.advertisedUris = List.copyOf(Objects.requireNonNull(uris, "uris"));
             return this;
         }
 
-        /** Most simultaneous direct connections, 1..256, default 16. */
+        /**
+         * Most simultaneous direct connections, 1..256, default 16.
+         *
+         * @param max the number, 1 to 256
+         * @return this builder
+         */
         public Builder maxConnections(int max) {
             this.maxConnections = max;
             return this;
         }
 
-        /** Time a new connection has to send its Connect-Request, 5..300 s, default 10 s. */
+        /**
+         * Time a new connection has to send its Connect-Request, 5..300 s, default 10 s.
+         *
+         * @param d the time, 5 s to 300 s
+         * @return this builder
+         */
         public Builder connectWait(Duration d) {
             this.connectWait = d;
             return this;
         }
 
+        /**
+         * Makes the settings, and checks them.
+         *
+         * @return the settings
+         * @throws IllegalArgumentException if there are more than 8 URIs, a URI is not valid, or a number is out of
+         *                                  range
+         */
         public ScDirectAccept build() {
             return new ScDirectAccept(this);
         }

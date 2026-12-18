@@ -60,7 +60,7 @@ public record ServerConfig(int deviceInstance, String deviceName, int vendorId, 
                            ScNetworkPort networkPort, BACnetNode node,
                            java.util.List<com.monindo.protocol.bacnet.server.LocalObject.Property> deviceProperties,
                            ServiceHandlers handlers, java.util.Optional<StateStore> stateStore,
-                           boolean reexecuteSegmentedReads) {
+                           boolean reexecuteSegmentedReads, boolean anomalyReports) {
 
     public ServerConfig {
         deviceProperties = java.util.List.copyOf(deviceProperties);

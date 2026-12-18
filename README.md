@@ -1,5 +1,9 @@
 # bacnet-java-server
 
+[![Maven Central](https://img.shields.io/maven-central/v/com.monindo.protocol/bacnet-server?label=Maven%20Central)](https://central.sonatype.com/artifact/com.monindo.protocol/bacnet-server)
+[![Licence](https://img.shields.io/github/license/monindo/bacnet-java-server)](LICENSE)
+[![Java 21](https://img.shields.io/badge/Java-21%2B-orange)](https://openjdk.org/projects/jdk/21/)
+
 A BACnet server library for Java. It publishes the points of your application as BACnet objects over BACnet/IP,
 BACnet/IPv6 and BACnet/SC. It is part of the [Monindo protocol libraries](#monindo-protocol-libraries).
 
@@ -22,6 +26,8 @@ behaviour that the standard permits. See the [compatibility matrix](docs/bacnet/
   are refused until your application installs a policy. Each accepted or refused write raises an audit event.
 - The server can [share one port with a client](docs/bacnet/run-on-a-node.md), and can
   [keep the changes of clients across restarts](docs/bacnet/persist-state.md).
+- One application can [publish many devices behind one gateway](docs/bacnet/publish-devices-behind-a-gateway.md):
+  each device has its own Device object and policies. 1000 devices share a fixed set of threads.
 
 ## Good to know
 
@@ -34,6 +40,26 @@ behaviour that the standard permits. See the [compatibility matrix](docs/bacnet/
 - The server never restarts anything itself: it hands ReinitializeDevice to your handler.
 - A retransmitted request is executed once. A service that the server does not execute gets a Reject.
 
+## Add the dependency
+
+Maven Central has the library. Add it to the `pom.xml` of your project:
+
+```xml
+<dependency>
+    <groupId>com.monindo.protocol</groupId>
+    <artifactId>bacnet-server</artifactId>
+    <version>0.1.3</version>
+</dependency>
+```
+
+With Gradle:
+
+```kotlin
+implementation("com.monindo.protocol:bacnet-server:0.1.3")
+```
+
+The server brings bacnet-common with it.
+
 ## Quick start
 
 ```java
@@ -43,6 +69,7 @@ BACnetServer server = BACnetServer.builder()
         .bindAddress(InetAddress.getByName("192.0.2.5"))            // required: no default interface
         .writePolicy(WritePolicy.fromAddresses(Set.of(supervisor)))  // default: WritePolicy.denyAll()
         .writeListener(w -> plc.apply(w.object(), w.value()))       // runs on the callback executor
+        .anomalyReports(true)
         .build();
 server.addObject(LocalObject.analogInput(1, "Outside air").units(62).covIncrement(0.5f).build());
 server.addObject(LocalObject.analogOutput(1, "Valve").range(0f, 100f).build());
@@ -64,24 +91,28 @@ explains each part.
 | Run a server and a client on one port | [Run on a node](docs/bacnet/run-on-a-node.md) |
 | Check a client or library | [Compatibility](docs/bacnet/compatibility.md) |
 | See every page | [Documentation](docs/README.md) |
+| See what changed in each version | [Changelog](CHANGELOG.md) |
 
 ## Tested with
 
-The server was tested from 2026-12-05 to 2026-12-14, in containers on an isolated network, against unmodified
+The server was tested from 2026-12-05 to 2026-12-17, in containers on an isolated network, against unmodified
 third-party projects. No physical controller or workstation was tested.
 
 - Clients: the bacnet-stack 1.8.0-rc4 command-line tools, BACnet4J 7.0.0-SNAPSHOT, BACpypes3 0.1.1 and PLC4X
   (PLC4Go).
 - Standard test cases: 145 of 148 pass. The other 3 show a behaviour that the standard permits.
 - BACnet/SC hub function: 38 of 38 test cases pass.
+- Devices behind a gateway: 22 of 22 test cases pass. The bacnet-stack tools, BACpypes3 and BACnet4J discover,
+  read, write and subscribe on each device, also through a bacnet-stack router.
 
 The [compatibility matrix](docs/bacnet/compatibility.md) gives the result for each client and service.
 
 ## Build
 
-You need JDK 21 or later and Maven 3.9 or later. Clone `bacnet-java-common`, `bacnet-java-client` and
-`bacnet-java-server` into the same parent directory. Build them in that order: only the tests of the server use the
-client. Run `mvn -B install` in the first two repositories, then this command in bacnet-java-server:
+To build the library from the sources, you need JDK 21 or later and Maven 3.9 or later. Clone `bacnet-java-common`,
+`bacnet-java-client` and `bacnet-java-server` into the same parent directory. Build them in that order: only the
+tests of the server use the client. Run `mvn -B install` in the first two repositories, then this command in
+bacnet-java-server:
 
 ```bash
 mvn -B verify

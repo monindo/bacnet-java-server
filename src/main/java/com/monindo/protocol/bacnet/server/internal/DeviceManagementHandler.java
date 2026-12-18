@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.DeviceControlPolicy;
 import com.monindo.protocol.bacnet.apdu.DeviceManagementCodec;
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.BACnetError;
@@ -111,7 +112,7 @@ final class DeviceManagementHandler extends ServiceHandler {
         Duration duration = req.minutes() < 0 || target == CommunicationState.ENABLED ? null
                 : Duration.ofMinutes(req.minutes());
         RemoteDeviceControl.CommunicationControl request = new RemoteDeviceControl.CommunicationControl(
-                Instant.now(), source, target, duration);
+                Instant.now(), source, target, duration, requester(source));
         String what = "device-communication-control " + target.name().toLowerCase(java.util.Locale.ROOT)
                 + (duration != null ? " for " + req.minutes() + " min" : "");
         BACnetError refused = authorize(source, request, req.hasPassword(), req.passwordMatches(deviceControlPassword),
@@ -133,7 +134,8 @@ final class DeviceManagementHandler extends ServiceHandler {
     private Answer reinitializeDevice(BACnetAddress source, int invokeId, DeviceManagementCodec.ReinitializeDevice req) {
         int service = ServiceChoice.REINITIALIZE_DEVICE;
         ReinitializedState state = ReinitializedState.of(req.state());
-        RemoteDeviceControl.Reinitialize request = new RemoteDeviceControl.Reinitialize(Instant.now(), source, state);
+        RemoteDeviceControl.Reinitialize request = new RemoteDeviceControl.Reinitialize(Instant.now(), source, state,
+                requester(source));
         String what = "reinitialize-device " + state.name().toLowerCase(java.util.Locale.ROOT);
         BACnetError refused = authorize(source, request, req.hasPassword(), req.passwordMatches(deviceControlPassword),
                 what);
@@ -182,15 +184,11 @@ final class DeviceManagementHandler extends ServiceHandler {
      */
     private BACnetError authorize(BACnetAddress source, RemoteDeviceControl request, boolean hasPassword,
                                   boolean passwordMatches, String what) {
-        boolean permitted;
-        try {
-            permitted = config.deviceControlPolicy().permits(request);
-        } catch (RuntimeException e) {
-            stats.listenerFailures.increment();
-            permitted = false;
-        }
-        if (!permitted) {
-            deny(source, what + ": refused by policy");
+        DeviceControlPolicy policy = config.deviceControlPolicy();
+        String refused = refusal(policy::permits, request, "device-control policy",
+                policy == DeviceControlPolicy.denyAll(), source, request.requester() != null);
+        if (refused != null) {
+            deny(source, what + ": " + refused);
             return SERVICE_REQUEST_DENIED;
         }
         if (deviceControlPassword != null && !(hasPassword && passwordMatches)) {

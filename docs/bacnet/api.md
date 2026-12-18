@@ -17,6 +17,7 @@ BACnetServer server = BACnetServer.builder()
         .bindAddress(InetAddress.getByName("192.0.2.5"))        // required: no default interface
         .writePolicy(WritePolicy.fromAddresses(Set.of(supervisor))) // default: WritePolicy.denyAll()
         .writeListener(w -> plc.apply(w.object(), w.value()))      // runs on the callback executor
+        .anomalyReports(true)
         .build();
 server.addObject(LocalObject.analogInput(1, "Outside air").units(62).covIncrement(0.5f).build());
 server.addObject(LocalObject.analogOutput(1, "Valve").range(0f, 100f).build());
@@ -32,7 +33,11 @@ server.updatePresentValue(ObjectIdentifier.of(ObjectType.ANALOG_INPUT, 1), new B
   `setOverridden`. Arguments are checked like network writes; errors throw `IllegalArgumentException` or
   `IllegalStateException`.
 - `WritePolicy`: `denyAll()`, `allowAll()`, `fromAddresses(…)`, `and(…)`, or a lambda over `RemoteWrite` (time, peer,
-  object, property, value, priority). It runs on a request worker and can be called from several workers at once; an exception is a refusal.
+  object, property, value, priority, requester). It runs on a request worker and can be called from several workers at once; an exception is a refusal.
+- `fromAddresses(…)` of every policy decides on the requester: the IP address of a client on the local network. A
+  request through a router has a requester only on a [virtual device](publish-devices-behind-a-gateway.md), when the
+  client is on the gateway's own BACnet/IPv4 network. Otherwise `requester()` is `null` and `fromAddresses(…)`
+  refuses.
 - `statistics()` returns a `ServerStatistics` record (datagrams, requests served, rejected, dropped, duplicates,
   writes accepted and denied, I-Am sent, COV notifications, segmented responses, active subscriptions, objects,
   device-control requests accepted and denied, time synchronisations received, object management, file writes and
@@ -51,6 +56,7 @@ BACnetServer server = BACnetServer.builder()
         .deviceControlPassword(password)                     // copied: clear your array afterwards
         .reinitializeHandler(r -> restarter.request(r.state())) // after the SimpleACK; the server restarts nothing
         .timeSyncListener(t -> clock.offer(t.date(), t.time(), t.utc())) // never answered, no clock set
+        .anomalyReports(true)
         .build();
 java.util.Arrays.fill(password, '\0');
 ```
@@ -79,6 +85,7 @@ BACnetServer server = BACnetServer.builder()
         .objectManagementPolicy(ObjectManagementPolicy.fromAddresses(Set.of(supervisor))) // default: denyAll()
         .fileWritePolicy(FileWritePolicy.fromAddresses(Set.of(supervisor)))               // default: denyAll()
         .alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy.allowAll())               // default: denyAll()
+        .anomalyReports(true)
         .build();
 ObjectIdentifier log = ObjectIdentifier.of(ObjectType.TREND_LOG, 1);
 ObjectIdentifier supply = ObjectIdentifier.of(ObjectType.ANALOG_INPUT, 2);
@@ -130,4 +137,31 @@ See [how to keep changes across restarts](persist-state.md).
 `FILE_WRITE_*`, `ALARM_ACK_*`, `SERVICE_ACCEPTED`, `SERVICE_DENIED` and `NON_STANDARD_ENCODING` audit events (never
 with a password). Without a listener, events go to `System.Logger`
 "com.monindo.protocol.bacnet". Event details are bounded and escaped; each kind is rate-limited
-(`ServerLimits.maxDiagnosticEventsPerSecond`).
+(`ServerLimits.maxDiagnosticEventsPerSecond`). With `anomalyReports(true)`, the detail of a protocol anomaly can end
+with `(report <id>)`: see [how to report a protocol anomaly](report-a-protocol-anomaly.md).
+
+### Why a request is refused
+
+The client gets the standard error, for example `SECURITY` / `WRITE_ACCESS_DENIED`, and no more. The refusal event
+tells you why. Its detail names the request, then the cause. The examples are for the write policy; the other
+policies use their own name.
+
+| The detail ends with | Cause |
+|---|---|
+| `refused by denyAll(), the default write policy` | no policy is installed, or the policy is `denyAll()` |
+| `refused by the write policy` | the policy returned `false` |
+| `refused by the write policy; the requester is unknown (routed from network 300), and fromAddresses(..) refuses an unknown requester` | the request came through a router, and the server does not know the original IP address |
+| `the write policy threw IllegalStateException` | the policy threw an exception; this counts as a refusal |
+
+`PEER_REFUSED` (severity INFO) tells you that the peer filter dropped a request without an answer. The client
+then gets a timeout. The event comes once per peer and minute, and only for a request sent to the server alone: a
+dropped broadcast, such as a Who-Is, is only counted in `datagramsDropped`.
+
+| Detail | Cause |
+|---|---|
+| `address not allowed by the peer filter` | the filter returned `false` for the source address |
+| `requester 192.0.2.9:47808 not allowed by the peer filter` | on a virtual device: the filter returned `false` for the original requester |
+| `routed from network 300: no requester address, so the peer filter refuses it` | the request came through a router, and the server does not know the original IP address |
+
+On a gateway node, `ROUTING_DISCARD` tells you that the router discarded a message. Its details are listed in the
+virtual network reference of bacnet-java-common.

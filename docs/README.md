@@ -12,6 +12,8 @@ and [the architecture page](bacnet/architecture.md) to understand the threads an
 | [bacnet/add-proprietary-properties.md](bacnet/add-proprietary-properties.md) | publish proprietary properties and object types |
 | [bacnet/handle-services.md](bacnet/handle-services.md) | list changes, messages and commands from clients |
 | [bacnet/run-on-a-node.md](bacnet/run-on-a-node.md) | run the server and a client on one port |
+| [bacnet/publish-devices-behind-a-gateway.md](bacnet/publish-devices-behind-a-gateway.md) | publish several devices behind one gateway node |
+| [bacnet/report-a-protocol-anomaly.md](bacnet/report-a-protocol-anomaly.md) | log anomaly reports, send one to the maintainers |
 | [bacnet/architecture.md](bacnet/architecture.md) | layers, receive path, threads |
 | [bacnet/compatibility.md](bacnet/compatibility.md) | third-party clients tested, results by service |
 

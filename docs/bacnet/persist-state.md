@@ -121,6 +121,7 @@ BACnetServer server = BACnetServer.builder()
         .vendor(999, "Example")
         .bindAllInterfaces()
         .stateStore(new FileStateStore(Path.of("/var/lib/gateway/bacnet.state")))
+        .anomalyReports(true)
         .build();
 server.addObject(LocalObject.analogValue(1, "Setpoint").writable().presentValue(21f).build());
 server.start(); // loads the stored changes into the objects

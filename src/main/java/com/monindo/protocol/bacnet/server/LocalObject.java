@@ -18,9 +18,11 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Description of an object served by a {@link BACnetServer}: its type, identity and static properties, following the
- * property model of the standard. Immutable; build one with a type
- * factory such as {@link #analogInput(int, String)}.
+ * An object that a {@link BACnetServer} serves: its type, its identity and its static properties, as the property
+ * model of the standard defines them. Make one with the method of its type, such as {@link #analogInput(int, String)},
+ * then give it to {@link BACnetServer#addObject(LocalObject)}. Instances are immutable.
+ *
+ * {@snippet class=JavadocSnippetsTest region=add-objects}
  *
  * <p>Supported types: analog, binary and multi-state input, output and value; File ({@link #file(int, String)},
  * read with AtomicReadFile, written with AtomicWriteFile under the server's {@link FileWritePolicy}); Trend Log
@@ -78,6 +80,12 @@ public final class LocalObject {
                                  EventTransitions eventEnable, EventTransitions ackRequired, int toOffnormalPriority,
                                  int toFaultPriority, int toNormalPriority) {
 
+        /**
+         * Checks the components.
+         *
+         * @throws NullPointerException     if a component is {@code null}
+         * @throws IllegalArgumentException if the notification class or a priority is out of range
+         */
         public EventReporting {
             if (notificationClass < 0 || notificationClass > 0xFFFF_FFFFL) {
                 throw new IllegalArgumentException("notification class out of range 0..4294967295");
@@ -93,13 +101,25 @@ public final class LocalObject {
             }
         }
 
-        /** Alarm reporting of every transition, each needing an acknowledgement, at one priority. */
+        /**
+         * Alarm reporting of every transition, each needing an acknowledgement, at one priority.
+         *
+         * @param notificationClass the Notification_Class, 0 to 4294967295
+         * @param eventType         the event type that GetEnrollmentSummary reports
+         * @param priority          the priority of each transition, 0 to 255
+         * @return the event reporting
+         * @throws IllegalArgumentException if a number is out of range
+         */
         public static EventReporting alarm(long notificationClass, EventType eventType, int priority) {
             return new EventReporting(notificationClass, NotifyType.ALARM, eventType, EventTransitions.ALL,
                     EventTransitions.ALL, priority, priority, priority);
         }
 
-        /** The priorities in transition order: to-offnormal, to-fault, to-normal. */
+        /**
+         * The priorities in transition order: to-offnormal, to-fault, to-normal.
+         *
+         * @return the three priorities
+         */
         public List<Long> priorities() {
             return List.of((long) toOffnormalPriority, (long) toFaultPriority, (long) toNormalPriority);
         }
@@ -125,6 +145,12 @@ public final class LocalObject {
         /** Largest Time_Delay in seconds (one day). */
         public static final long MAX_TIME_DELAY = 86_400;
 
+        /**
+         * Checks the components.
+         *
+         * @throws IllegalArgumentException if a limit or the deadband is not finite, the low limit is above the high
+         *                                  limit, the deadband is negative, or the time delay is out of range
+         */
         public OutOfRange {
             if (!Float.isFinite(highLimit) || !Float.isFinite(lowLimit) || !Float.isFinite(deadband)) {
                 throw new IllegalArgumentException("limits and deadband must be finite");
@@ -159,9 +185,17 @@ public final class LocalObject {
      *
      * @param writable whether a network write that the {@link WritePolicy} permits changes it
      * @param array    whether it is a BACnetARRAY: array indexes apply, and its size is fixed
+     * @param identifier the property identifier
+     * @param value      the value
      */
     public record Property(PropertyIdentifier identifier, BACnetValue value, boolean writable, boolean array) {
 
+        /**
+         * Checks the components.
+         *
+         * @throws NullPointerException     if {@code identifier} or {@code value} is {@code null}
+         * @throws IllegalArgumentException if an array does not hold a {@link BACnetValue.ValueList}
+         */
         public Property {
             Objects.requireNonNull(identifier, "identifier");
             Objects.requireNonNull(value, "value");
@@ -243,6 +277,10 @@ public final class LocalObject {
      * its own.
      *
      * @param type a type of {@value #FIRST_PROPRIETARY_TYPE}..1023
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the type, the instance or the name is out of range
      */
     public static Builder proprietary(ObjectType type, int instance, String name) {
         if (type.value() < FIRST_PROPRIETARY_TYPE || type.value() > 1023) {
@@ -252,41 +290,113 @@ public final class LocalObject {
         return new Builder(type, instance, name);
     }
 
+    /**
+     * Starts an Analog Input object: a measured value, as a {@link BACnetValue.Real}.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
     public static Builder analogInput(int instance, String name) {
         return new Builder(ObjectType.ANALOG_INPUT, instance, name);
     }
 
+    /**
+     * Starts an Analog Output object: a commandable value, as a {@link BACnetValue.Real}.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
     public static Builder analogOutput(int instance, String name) {
         return new Builder(ObjectType.ANALOG_OUTPUT, instance, name);
     }
 
+    /**
+     * Starts an Analog Value object: a value of the application, as a {@link BACnetValue.Real}.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
     public static Builder analogValue(int instance, String name) {
         return new Builder(ObjectType.ANALOG_VALUE, instance, name);
     }
 
+    /**
+     * Starts a Binary Input object: a measured state, inactive (0) or active (1).
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
     public static Builder binaryInput(int instance, String name) {
         return new Builder(ObjectType.BINARY_INPUT, instance, name);
     }
 
+    /**
+     * Starts a Binary Output object: a commandable state, inactive (0) or active (1).
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
     public static Builder binaryOutput(int instance, String name) {
         return new Builder(ObjectType.BINARY_OUTPUT, instance, name);
     }
 
+    /**
+     * Starts a Binary Value object: a state of the application, inactive (0) or active (1).
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
     public static Builder binaryValue(int instance, String name) {
         return new Builder(ObjectType.BINARY_VALUE, instance, name);
     }
 
-    /** A multi-state input with {@code states} states (1..{@value #MAX_STATES}). */
+    /**
+     * A multi-state input with {@code states} states (1..{@value #MAX_STATES}).
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @param states   the Number_Of_States
+     * @return a builder of the object
+     * @throws IllegalArgumentException if a number is out of range, or the name is empty or too long
+     */
     public static Builder multiStateInput(int instance, String name, int states) {
         return new Builder(ObjectType.MULTI_STATE_INPUT, instance, name).states(states);
     }
 
-    /** A multi-state output with {@code states} states (1..{@value #MAX_STATES}). */
+    /**
+     * A multi-state output with {@code states} states (1..{@value #MAX_STATES}).
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @param states   the Number_Of_States
+     * @return a builder of the object
+     * @throws IllegalArgumentException if a number is out of range, or the name is empty or too long
+     */
     public static Builder multiStateOutput(int instance, String name, int states) {
         return new Builder(ObjectType.MULTI_STATE_OUTPUT, instance, name).states(states);
     }
 
-    /** A multi-state value with {@code states} states (1..{@value #MAX_STATES}). */
+    /**
+     * A multi-state value with {@code states} states (1..{@value #MAX_STATES}).
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @param states   the Number_Of_States
+     * @return a builder of the object
+     * @throws IllegalArgumentException if a number is out of range, or the name is empty or too long
+     */
     public static Builder multiStateValue(int instance, String name, int states) {
         return new Builder(ObjectType.MULTI_STATE_VALUE, instance, name).states(states);
     }
@@ -295,6 +405,11 @@ public final class LocalObject {
      * A File object (stream access), empty unless {@link Builder#content(byte[])} is given. AtomicReadFile reads it;
      * AtomicWriteFile writes it when the server's {@link FileWritePolicy} permits it and the file is not
      * {@link Builder#readOnly()}.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
      */
     public static Builder file(int instance, String name) {
         return new Builder(ObjectType.FILE, instance, name);
@@ -303,173 +418,327 @@ public final class LocalObject {
     /**
      * A Trend Log object: a circular buffer of {@link Builder#bufferSize(int)} records the application adds with
      * {@code BACnetServer.logRecord}, read with ReadRange.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
      */
     public static Builder trendLog(int instance, String name) {
         return new Builder(ObjectType.TREND_LOG, instance, name);
     }
 
+    /**
+     * The Object_Identifier.
+     *
+     * @return the identifier
+     */
     public ObjectIdentifier identifier() {
         return identifier;
     }
 
+    /**
+     * The Object_Type.
+     *
+     * @return the type
+     */
     public ObjectType type() {
         return identifier.type();
     }
 
+    /**
+     * The Object_Name.
+     *
+     * @return the name, not empty
+     */
     public String name() {
         return name;
     }
 
+    /**
+     * The Description.
+     *
+     * @return the description, or empty if not set
+     */
     public Optional<String> description() {
         return Optional.ofNullable(description);
     }
 
+    /**
+     * How the network can change the Present_Value.
+     *
+     * @return the access
+     */
     public Access access() {
         return access;
     }
 
-    /** Initial Present_Value; {@code null} for a File or a Trend Log, which have none. */
+    /**
+     * Initial Present_Value; {@code null} for a File or a Trend Log, which have none.
+     *
+     * @return the value, or {@code null}
+     */
     public BACnetValue presentValue() {
         return presentValue;
     }
 
-    /** Relinquish_Default of a commandable object (its initial Present_Value), otherwise empty. */
+    /**
+     * Relinquish_Default of a commandable object (its initial Present_Value), otherwise empty.
+     *
+     * @return the value, or empty
+     */
     public Optional<BACnetValue> relinquishDefault() {
         return Optional.ofNullable(relinquishDefault);
     }
 
-    /** BACnetEngineeringUnits of an analog object. */
+    /**
+     * BACnetEngineeringUnits of an analog object.
+     *
+     * @return the units, 0 to 65535; default {@value #NO_UNITS} (no-units)
+     */
     public int units() {
         return units;
     }
 
-    /** COV_Increment of an analog object (0 = every change is notified). */
+    /**
+     * COV_Increment of an analog object (0 = every change is notified).
+     *
+     * @return the increment, 0 or more
+     */
     public float covIncrement() {
         return covIncrement;
     }
 
+    /**
+     * The Min_Pres_Value of an analog object: the server refuses a write below it.
+     *
+     * @return the value, or empty if not set
+     */
     public Optional<Float> minPresValue() {
         return Optional.ofNullable(minPresValue);
     }
 
+    /**
+     * The Max_Pres_Value of an analog object: the server refuses a write above it.
+     *
+     * @return the value, or empty if not set
+     */
     public Optional<Float> maxPresValue() {
         return Optional.ofNullable(maxPresValue);
     }
 
-    /** Polarity REVERSE (binary input and output). */
+    /**
+     * Polarity REVERSE (binary input and output).
+     *
+     * @return {@code true} for a reverse polarity
+     */
     public boolean reversePolarity() {
         return reversePolarity;
     }
 
+    /**
+     * The Active_Text of a binary object.
+     *
+     * @return the text, or empty if not set
+     */
     public Optional<String> activeText() {
         return Optional.ofNullable(activeText);
     }
 
+    /**
+     * The Inactive_Text of a binary object.
+     *
+     * @return the text, or empty if not set
+     */
     public Optional<String> inactiveText() {
         return Optional.ofNullable(inactiveText);
     }
 
-    /** Number_Of_States of a multi-state object, 0 otherwise. */
+    /**
+     * Number_Of_States of a multi-state object, 0 otherwise.
+     *
+     * @return the number of states
+     */
     public int numberOfStates() {
         return numberOfStates;
     }
 
-    /** State_Text of a multi-state object (empty when not set). */
+    /**
+     * State_Text of a multi-state object (empty when not set).
+     *
+     * @return the texts, one for each state, or an empty list
+     */
     public List<String> stateText() {
         return stateText;
     }
 
-    /** The event reporting of a point, if any. */
+    /**
+     * The event reporting of a point, if any.
+     *
+     * @return the event reporting, or empty
+     */
     public Optional<EventReporting> eventReporting() {
         return Optional.ofNullable(eventReporting);
     }
 
-    /** File_Type of a File object (empty text when not set). */
+    /**
+     * File_Type of a File object (empty text when not set).
+     *
+     * @return the file type
+     */
     public String fileType() {
         return fileType;
     }
 
-    /** Read_Only of a File object: AtomicWriteFile is refused whatever the policy says. */
+    /**
+     * Read_Only of a File object: AtomicWriteFile is refused whatever the policy says.
+     *
+     * @return {@code true} if the file is read-only
+     */
     public boolean readOnly() {
         return readOnly;
     }
 
-    /** The largest size of a File object in octets, or -1 for the server's {@link ServerLimits#maxFileSize()}. */
+    /**
+     * The largest size of a File object in octets, or -1 for the server's {@link ServerLimits#maxFileSize()}.
+     *
+     * @return the size in octets, or -1
+     */
     public int maxFileSize() {
         return maxFileSize;
     }
 
-    /** The initial content of a File object (a copy). */
+    /**
+     * The initial content of a File object (a copy).
+     *
+     * @return a copy of the content
+     */
     public byte[] fileContent() {
         return fileContent.clone();
     }
 
-    /** Buffer_Size of a Trend Log, in records. */
+    /**
+     * Buffer_Size of a Trend Log, in records.
+     *
+     * @return the number of records
+     */
     public int bufferSize() {
         return bufferSize;
     }
 
-    /** Stop_When_Full of a Trend Log: a full log refuses new records instead of overwriting the oldest. */
+    /**
+     * Stop_When_Full of a Trend Log: a full log refuses new records instead of overwriting the oldest.
+     *
+     * @return {@code true} if a full log refuses new records
+     */
     public boolean stopWhenFull() {
         return stopWhenFull;
     }
 
-    /** The out-of-range algorithm of an analog point, if any. */
+    /**
+     * The out-of-range algorithm of an analog point, if any.
+     *
+     * @return the algorithm, or empty
+     */
     public Optional<OutOfRange> outOfRange() {
         return Optional.ofNullable(outOfRange);
     }
 
-    /** The local object a polled or triggered Trend Log samples (Log_DeviceObjectProperty), if any. */
+    /**
+     * The local object a polled or triggered Trend Log samples (Log_DeviceObjectProperty), if any.
+     *
+     * @return the object, or empty
+     */
     public Optional<ObjectIdentifier> logObject() {
         return Optional.ofNullable(logObject);
     }
 
-    /** The property of {@link #logObject()} the Trend Log samples. */
+    /**
+     * The property of {@link #logObject()} the Trend Log samples.
+     *
+     * @return the property, or empty
+     */
     public Optional<PropertyIdentifier> logProperty() {
         return Optional.ofNullable(logProperty);
     }
 
-    /** Log_Interval of a polled Trend Log, if any (a multiple of 10 ms, at least one second). */
+    /**
+     * Log_Interval of a polled Trend Log, if any (a multiple of 10 ms, at least one second).
+     *
+     * @return the interval, or empty
+     */
     public Optional<Duration> logInterval() {
         return Optional.ofNullable(logInterval);
     }
 
-    /** Align_Intervals of a polled Trend Log: samples fall on multiples of the interval from midnight. */
+    /**
+     * Align_Intervals of a polled Trend Log: samples fall on multiples of the interval from midnight.
+     *
+     * @return {@code true} if the samples are aligned
+     */
     public boolean alignIntervals() {
         return alignIntervals;
     }
 
-    /** Interval_Offset of a polled Trend Log (zero when not set). */
+    /**
+     * Interval_Offset of a polled Trend Log (zero when not set).
+     *
+     * @return the offset
+     */
     public Duration intervalOffset() {
         return intervalOffset == null ? Duration.ZERO : intervalOffset;
     }
 
-    /** Start_Time of a sampling Trend Log, if set: nothing is logged before it. */
+    /**
+     * Start_Time of a sampling Trend Log, if set: nothing is logged before it.
+     *
+     * @return the start time, or empty
+     */
     public Optional<LocalDateTime> startTime() {
         return Optional.ofNullable(startTime);
     }
 
-    /** Stop_Time of a sampling Trend Log, if set: nothing is logged after it. */
+    /**
+     * Stop_Time of a sampling Trend Log, if set: nothing is logged after it.
+     *
+     * @return the stop time, or empty
+     */
     public Optional<LocalDateTime> stopTime() {
         return Optional.ofNullable(stopTime);
     }
 
-    /** The properties added to this object, in the order they were added. */
+    /**
+     * The properties added to this object, in the order they were added.
+     *
+     * @return the properties, in an unmodifiable list
+     */
     public List<Property> addedProperties() {
         return addedProperties;
     }
 
-    /** A File object. */
+    /**
+     * A File object.
+     *
+     * @return {@code true} for a File object
+     */
     public boolean isFile() {
         return type().equals(ObjectType.FILE);
     }
 
-    /** A Trend Log object. */
+    /**
+     * A Trend Log object.
+     *
+     * @return {@code true} for a Trend Log object
+     */
     public boolean isTrendLog() {
         return type().equals(ObjectType.TREND_LOG);
     }
 
-    /** An analog, binary or multi-state object (one with a Present_Value). */
+    /**
+     * An analog, binary or multi-state object (one with a Present_Value).
+     *
+     * @return {@code true} for an object with a Present_Value
+     */
     public boolean isPoint() {
         return isPoint(type());
     }
@@ -478,19 +747,38 @@ public final class LocalObject {
         return isAnalog(t) || isBinary(t) || isMultiState(t);
     }
 
+    /**
+     * Whether this is an analog object: input, output or value.
+     *
+     * @return {@code true} for an analog object
+     */
     public boolean isAnalog() {
         return isAnalog(type());
     }
 
+    /**
+     * Whether this is a binary object: input, output or value.
+     *
+     * @return {@code true} for a binary object
+     */
     public boolean isBinary() {
         return isBinary(type());
     }
 
+    /**
+     * Whether this is a multi-state object: input, output or value.
+     *
+     * @return {@code true} for a multi-state object
+     */
     public boolean isMultiState() {
         return isMultiState(type());
     }
 
-    /** Input objects (analog, binary, multi-state). */
+    /**
+     * Input objects (analog, binary, multi-state).
+     *
+     * @return {@code true} for an input object
+     */
     public boolean isInput() {
         ObjectType t = type();
         return t.equals(ObjectType.ANALOG_INPUT) || t.equals(ObjectType.BINARY_INPUT)
@@ -521,6 +809,7 @@ public final class LocalObject {
      * Checks that {@code value} is a valid Present_Value for this object (datatype and range). Used by the server for
      * writes from the network and for local updates.
      *
+     * @param value the value to check
      * @return {@code null} when valid, otherwise {@code "datatype"} or {@code "range"} ({@code "datatype"} for an
      *         object without Present_Value)
      */
@@ -614,6 +903,13 @@ public final class LocalObject {
             }
         }
 
+        /**
+         * The Description of the object.
+         *
+         * @param description the description, at most {@value #MAX_TEXT} characters
+         * @return this builder
+         * @throws IllegalArgumentException if the text is too long
+         */
         public Builder description(String description) {
             this.description = text(description, "description");
             return this;
@@ -622,6 +918,10 @@ public final class LocalObject {
         /**
          * Event reporting driven by the application (analog, binary and multi-state objects), see
          * {@link EventReporting}.
+         *
+         * @param reporting the event reporting
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
          */
         public Builder eventReporting(EventReporting reporting) {
             requireType(isPoint(identifier.type()), "event reporting");
@@ -633,6 +933,10 @@ public final class LocalObject {
          * The out-of-range algorithm (analog objects with {@link #eventReporting(EventReporting)}): the server sets
          * Event_State from Present_Value, and High_Limit, Low_Limit, Deadband, Limit_Enable and Time_Delay become
          * properties the network can write when the server's {@link WritePolicy} permits it.
+         *
+         * @param algorithm the limits of the algorithm
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
          */
         public Builder outOfRange(OutOfRange algorithm) {
             requireType(isAnalog(identifier.type()), "out-of-range algorithm");
@@ -646,6 +950,11 @@ public final class LocalObject {
          * writes Trigger, or the application adds records). Only objects of the same server can be logged; the
          * property must hold a boolean, real, enumerated, unsigned, signed, bit string or NULL value, else the log
          * records a failure.
+         *
+         * @param object   an object of the same server
+         * @param property the property to log
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
          */
         public Builder logDeviceObjectProperty(ObjectIdentifier object, PropertyIdentifier property) {
             requireType(identifier.type().equals(ObjectType.TREND_LOG), "log device object property");
@@ -658,6 +967,11 @@ public final class LocalObject {
          * Log_Interval of a polled Trend Log: a multiple of 10 ms, at least one second (and at least the server's
          * {@link ServerLimits#minLogIntervalSeconds()}, checked when the object is added), at most one day. Needs
          * {@link #logDeviceObjectProperty(ObjectIdentifier, PropertyIdentifier)}.
+         *
+         * @param interval the interval, a multiple of 10 ms, from 1 s to 1 day
+         * @return this builder
+         * @throws IllegalArgumentException if the interval is out of range, or the option does not apply to this object
+         *                                  type
          */
         public Builder logInterval(Duration interval) {
             requireType(identifier.type().equals(ObjectType.TREND_LOG), "log interval");
@@ -670,7 +984,13 @@ public final class LocalObject {
             return this;
         }
 
-        /** Align_Intervals TRUE with Interval_Offset: samples fall on multiples of the interval from midnight. */
+        /**
+         * Align_Intervals TRUE with Interval_Offset: samples fall on multiples of the interval from midnight.
+         *
+         * @param offset the Interval_Offset, a multiple of 10 ms, 0 or more, shorter than the interval
+         * @return this builder
+         * @throws IllegalArgumentException if the offset is not valid, or the option does not apply to this object type
+         */
         public Builder alignIntervals(Duration offset) {
             requireType(identifier.type().equals(ObjectType.TREND_LOG), "align intervals");
             Objects.requireNonNull(offset, "offset");
@@ -682,7 +1002,15 @@ public final class LocalObject {
             return this;
         }
 
-        /** Start_Time and Stop_Time of a sampling Trend Log (either may be {@code null}: unbounded). */
+        /**
+         * Start_Time and Stop_Time of a sampling Trend Log (either may be {@code null}: unbounded).
+         *
+         * @param start the Start_Time, or {@code null} for no start
+         * @param stop  the Stop_Time, or {@code null} for no stop
+         * @return this builder
+         * @throws IllegalArgumentException if the start is after the stop, or the option does not apply to this object
+         *                                  type
+         */
         public Builder logWindow(LocalDateTime start, LocalDateTime stop) {
             requireType(identifier.type().equals(ObjectType.TREND_LOG), "log window");
             if (start != null && stop != null && start.isAfter(stop)) {
@@ -693,14 +1021,25 @@ public final class LocalObject {
             return this;
         }
 
-        /** File_Type of a File object (at most {@value #MAX_TEXT} characters). */
+        /**
+         * File_Type of a File object (at most {@value #MAX_TEXT} characters).
+         *
+         * @param type the file type
+         * @return this builder
+         * @throws IllegalArgumentException if the text is too long, or the option does not apply to this object type
+         */
         public Builder fileType(String type) {
             requireType(identifier.type().equals(ObjectType.FILE), "file type");
             this.fileType = text(type, "file type");
             return this;
         }
 
-        /** Read_Only TRUE: AtomicWriteFile is refused whatever the server's {@link FileWritePolicy} says. */
+        /**
+         * Read_Only TRUE: AtomicWriteFile is refused whatever the server's {@link FileWritePolicy} says.
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
         public Builder readOnly() {
             requireType(identifier.type().equals(ObjectType.FILE), "read only");
             this.readOnly = true;
@@ -710,6 +1049,10 @@ public final class LocalObject {
         /**
          * The largest size of a File object, in octets; at most the server's {@link ServerLimits#maxFileSize()},
          * checked when the object is added. Default: that limit.
+         *
+         * @param octets the size, 0 or more
+         * @return this builder
+         * @throws IllegalArgumentException if the size is negative, or the option does not apply to this object type
          */
         public Builder maxFileSize(int octets) {
             requireType(identifier.type().equals(ObjectType.FILE), "file size");
@@ -720,7 +1063,13 @@ public final class LocalObject {
             return this;
         }
 
-        /** The initial content of a File object (copied). */
+        /**
+         * The initial content of a File object (copied).
+         *
+         * @param content the content
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
         public Builder content(byte[] content) {
             requireType(identifier.type().equals(ObjectType.FILE), "content");
             this.fileContent = Objects.requireNonNull(content, "content").clone();
@@ -731,6 +1080,11 @@ public final class LocalObject {
          * Buffer_Size of a Trend Log, in records (at least 1); at most the server's
          * {@link ServerLimits#maxLogBufferSize()}, checked when the object is added. Default
          * {@value #DEFAULT_BUFFER_SIZE}.
+         *
+         * @param records the number of records, 1 or more
+         * @return this builder
+         * @throws IllegalArgumentException if the number is less than 1, or the option does not apply to this object
+         *                                  type
          */
         public Builder bufferSize(int records) {
             requireType(identifier.type().equals(ObjectType.TREND_LOG), "buffer size");
@@ -741,14 +1095,24 @@ public final class LocalObject {
             return this;
         }
 
-        /** Stop_When_Full TRUE: a full Trend Log refuses new records instead of overwriting the oldest. */
+        /**
+         * Stop_When_Full TRUE: a full Trend Log refuses new records instead of overwriting the oldest.
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
         public Builder stopWhenFull() {
             requireType(identifier.type().equals(ObjectType.TREND_LOG), "stop when full");
             this.stopWhenFull = true;
             return this;
         }
 
-        /** Present_Value writable by the network without a priority array (value objects only). */
+        /**
+         * Present_Value writable by the network without a priority array (value objects only).
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
         public Builder writable() {
             requireType(identifier.type().equals(ObjectType.ANALOG_VALUE)
                     || identifier.type().equals(ObjectType.BINARY_VALUE)
@@ -757,41 +1121,78 @@ public final class LocalObject {
             return this;
         }
 
-        /** Present_Value commandable through a priority array (value objects; outputs always are). */
+        /**
+         * Present_Value commandable through a priority array (value objects; outputs always are).
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
         public Builder commandable() {
             requireType(isPoint(identifier.type()) && !LocalObject.isInputType(identifier.type()), "commandable()");
             this.access = Access.COMMANDABLE;
             return this;
         }
 
-        /** Initial Present_Value; for a commandable object, its Relinquish_Default unless set separately. */
+        /**
+         * Initial Present_Value; for a commandable object, its Relinquish_Default unless set separately.
+         *
+         * @param value the value; {@link #build()} checks its datatype and range
+         * @return this builder
+         */
         public Builder presentValue(BACnetValue value) {
             this.presentValue = Objects.requireNonNull(value, "value");
             return this;
         }
 
-        /** Initial Present_Value of an analog object. */
+        /**
+         * Initial Present_Value of an analog object.
+         *
+         * @param value the value
+         * @return this builder
+         */
         public Builder presentValue(float value) {
             return presentValue(new BACnetValue.Real(value));
         }
 
-        /** Initial Present_Value of a binary object. */
+        /**
+         * Initial Present_Value of a binary object.
+         *
+         * @param active {@code true} for active
+         * @return this builder
+         */
         public Builder presentValue(boolean active) {
             return presentValue(new BACnetValue.Enumerated(active ? 1 : 0));
         }
 
-        /** Initial Present_Value of a multi-state object (1..Number_Of_States). */
+        /**
+         * Initial Present_Value of a multi-state object (1..Number_Of_States).
+         *
+         * @param state the state
+         * @return this builder
+         */
         public Builder presentValue(int state) {
             return presentValue(new BACnetValue.Unsigned(state));
         }
 
-        /** Relinquish_Default of a commandable object. */
+        /**
+         * Relinquish_Default of a commandable object.
+         *
+         * @param value the value; {@link #build()} checks its datatype and range
+         * @return this builder
+         */
         public Builder relinquishDefault(BACnetValue value) {
             this.relinquishDefault = Objects.requireNonNull(value, "value");
             return this;
         }
 
-        /** BACnetEngineeringUnits (analog objects), 0..65535; default 95 (no-units). */
+        /**
+         * BACnetEngineeringUnits (analog objects), 0..65535; default 95 (no-units).
+         *
+         * @param units the BACnetEngineeringUnits number
+         * @return this builder
+         * @throws IllegalArgumentException if the number is out of range, or the option does not apply to this object
+         *                                  type
+         */
         public Builder units(int units) {
             requireType(isAnalog(identifier.type()), "units");
             if (units < 0 || units > 0xFFFF) {
@@ -801,7 +1202,14 @@ public final class LocalObject {
             return this;
         }
 
-        /** COV_Increment (analog objects), finite and not negative; default 0 (every change). */
+        /**
+         * COV_Increment (analog objects), finite and not negative; default 0 (every change).
+         *
+         * @param increment the increment
+         * @return this builder
+         * @throws IllegalArgumentException if the increment is negative or not finite, or the option does not apply to
+         *                                  this object type
+         */
         public Builder covIncrement(float increment) {
             requireType(isAnalog(identifier.type()), "covIncrement");
             if (!Float.isFinite(increment) || increment < 0) {
@@ -811,7 +1219,16 @@ public final class LocalObject {
             return this;
         }
 
-        /** Min_Pres_Value and Max_Pres_Value (analog objects): writes outside are refused. */
+        /**
+         * Min_Pres_Value and Max_Pres_Value (analog objects): writes outside are refused.
+         *
+         * @param min the Min_Pres_Value
+         * @param max the Max_Pres_Value, not less than {@code min}
+         * @return this builder
+         * @throws IllegalArgumentException if a limit is not finite, {@code min} is more than {@code max}, or the
+         *                                  option
+         *                                  does not apply to this object type
+         */
         public Builder range(float min, float max) {
             requireType(isAnalog(identifier.type()), "range");
             if (!Float.isFinite(min) || !Float.isFinite(max) || min > max) {
@@ -822,7 +1239,12 @@ public final class LocalObject {
             return this;
         }
 
-        /** Polarity REVERSE (binary input and output). */
+        /**
+         * Polarity REVERSE (binary input and output).
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
         public Builder reversePolarity() {
             requireType(identifier.type().equals(ObjectType.BINARY_INPUT)
                     || identifier.type().equals(ObjectType.BINARY_OUTPUT), "polarity");
@@ -830,7 +1252,14 @@ public final class LocalObject {
             return this;
         }
 
-        /** Active_Text and Inactive_Text (binary objects). */
+        /**
+         * Active_Text and Inactive_Text (binary objects).
+         *
+         * @param active   the Active_Text
+         * @param inactive the Inactive_Text
+         * @return this builder
+         * @throws IllegalArgumentException if a text is too long, or the option does not apply to this object type
+         */
         public Builder texts(String active, String inactive) {
             requireType(isBinary(identifier.type()), "active/inactive text");
             this.activeText = text(active, "active text");
@@ -846,7 +1275,15 @@ public final class LocalObject {
             return this;
         }
 
-        /** State_Text (multi-state objects): one text per state. */
+        /**
+         * State_Text (multi-state objects): one text per state.
+         *
+         * @param texts one text for each state, each at most {@value #MAX_TEXT} characters
+         * @return this builder
+         * @throws IllegalArgumentException if the number of texts is not the number of states, a text is too long, or
+         *                                  the
+         *                                  option does not apply to this object type
+         */
         public Builder stateText(List<String> texts) {
             requireType(isMultiState(identifier.type()), "state text");
             List<String> copy = List.copyOf(texts);
@@ -864,6 +1301,12 @@ public final class LocalObject {
          * Adds a property that network clients read. On a standard object type the identifier is proprietary
          * ({@value LocalObject#FIRST_PROPRIETARY_PROPERTY} and above); on a proprietary object type it is any
          * identifier the object does not already have. ReadPropertyMultiple returns it for ALL and OPTIONAL.
+         *
+         * @param property the property identifier
+         * @param value    the value
+         * @return this builder
+         * @throws IllegalArgumentException if the identifier is not allowed here, or the property is already added
+         * @throws IllegalStateException    if the object already has {@value #MAX_ADDED_PROPERTIES} added properties
          */
         public Builder property(PropertyIdentifier property, BACnetValue value) {
             return add(new Property(property, value, false, false));
@@ -872,12 +1315,26 @@ public final class LocalObject {
         /**
          * As {@link #property}, and a network write that the {@link WritePolicy} permits changes it. The new value has
          * the datatype of {@code value}.
+         *
+         * @param property the property identifier
+         * @param value    the first value
+         * @return this builder
+         * @throws IllegalArgumentException if the identifier is not allowed here, or the property is already added
+         * @throws IllegalStateException    if the object already has {@value #MAX_ADDED_PROPERTIES} added properties
          */
         public Builder writableProperty(PropertyIdentifier property, BACnetValue value) {
             return add(new Property(property, value, true, false));
         }
 
-        /** As {@link #property}, for a BACnetARRAY with these elements. */
+        /**
+         * As {@link #property}, for a BACnetARRAY with these elements.
+         *
+         * @param property the property identifier
+         * @param elements the elements
+         * @return this builder
+         * @throws IllegalArgumentException if the identifier is not allowed here, or the property is already added
+         * @throws IllegalStateException    if the object already has {@value #MAX_ADDED_PROPERTIES} added properties
+         */
         public Builder arrayProperty(PropertyIdentifier property, List<BACnetValue> elements) {
             return add(new Property(property, new BACnetValue.ValueList(elements), false, true));
         }
@@ -885,6 +1342,12 @@ public final class LocalObject {
         /**
          * As {@link #writableProperty}, for a BACnetARRAY: a network client writes it whole or one element at a time.
          * Its size does not change.
+         *
+         * @param property the property identifier
+         * @param elements the first elements
+         * @return this builder
+         * @throws IllegalArgumentException if the identifier is not allowed here, or the property is already added
+         * @throws IllegalStateException    if the object already has {@value #MAX_ADDED_PROPERTIES} added properties
          */
         public Builder writableArrayProperty(PropertyIdentifier property, List<BACnetValue> elements) {
             return add(new Property(property, new BACnetValue.ValueList(elements), true, true));
@@ -912,6 +1375,7 @@ public final class LocalObject {
         /**
          * Builds the object.
          *
+         * @return the object
          * @throws IllegalArgumentException if the initial value or relinquish default has the wrong datatype or range
          */
         public LocalObject build() {

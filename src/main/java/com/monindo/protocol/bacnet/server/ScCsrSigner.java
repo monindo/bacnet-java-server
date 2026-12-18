@@ -11,12 +11,26 @@ import java.security.PublicKey;
  */
 public interface ScCsrSigner {
 
-    /** The new public key (its encoded form is the request's SubjectPublicKeyInfo). */
+    /**
+     * The new public key (its encoded form is the request's SubjectPublicKeyInfo).
+     *
+     * @return the public key
+     */
     PublicKey publicKey();
 
-    /** A JCA signature algorithm for the key, for example {@code SHA256withECDSA} or {@code SHA256withRSA}. */
+    /**
+     * A JCA signature algorithm for the key, for example {@code SHA256withECDSA} or {@code SHA256withRSA}.
+     *
+     * @return the name of the algorithm
+     */
     String signatureAlgorithm();
 
-    /** Signs the DER-encoded CertificationRequestInfo with the private key; the result is the raw JCA signature. */
+    /**
+     * Signs the DER-encoded CertificationRequestInfo with the private key; the result is the raw JCA signature.
+     *
+     * @param certificationRequestInfo the DER encoding to sign
+     * @return the signature
+     * @throws IOException if the key cannot sign
+     */
     byte[] sign(byte[] certificationRequestInfo) throws IOException;
 }

@@ -123,6 +123,27 @@ final class ObjectDatabase {
         this.networkPort = new DatabasePort(this, config);
     }
 
+    /**
+     * Adds the read-only Network Port objects of a gateway's or a virtual device's ports, as built-in objects.
+     *
+     * @throws IllegalArgumentException when an identifier or a name is already used
+     */
+    void addPorts(List<RoutingPortObject> ports) {
+        synchronized (lock) {
+            for (RoutingPortObject o : ports) {
+                if (objects.containsKey(o.identifier()) || names.containsKey(o.name())) {
+                    throw new IllegalArgumentException("the Network Port " + o.identifier()
+                            + " clashes with another object (instance or name already used)");
+                }
+            }
+            for (RoutingPortObject o : ports) {
+                objects.put(o.identifier(), o);
+                names.put(o.name(), o.identifier());
+                builtIn.add(o.identifier());
+            }
+        }
+    }
+
     /** Work a collaborator runs under the database lock. */
     @FunctionalInterface
     interface Guarded<T, E extends Exception> {
@@ -516,7 +537,8 @@ final class ObjectDatabase {
     /** Whether the request's target is the Network Port: it is not stored, its writes are applied directly. */
     boolean isNetworkPort(ObjectIdentifier id) {
         synchronized (lock) {
-            return objects.get(resolve(id)) instanceof NetworkPortObject;
+            ServedObject o = objects.get(resolve(id));
+            return o instanceof NetworkPortObject || o instanceof RoutingPortObject;
         }
     }
 

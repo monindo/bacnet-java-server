@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.WritePolicy;
 import com.monindo.protocol.bacnet.apdu.PropertyCodec;
 import com.monindo.protocol.bacnet.apdu.RangeCodec;
 import com.monindo.protocol.bacnet.BACnetAddress;
@@ -106,8 +107,12 @@ final class PropertyHandler extends ServiceHandler {
         }
     }
 
-    /** A write and the policy's verdict on it. */
-    private record Checked(RemoteWrite write, long priority, String what, boolean permitted) {
+    /** A write and the policy's verdict on it: why it refused, or {@code null}. */
+    private record Checked(RemoteWrite write, long priority, String what, String refused) {
+
+        boolean permitted() {
+            return refused == null;
+        }
     }
 
     /** One write from the network: policy first, then the property model's checks. {@code null} on success. */
@@ -119,22 +124,19 @@ final class PropertyHandler extends ServiceHandler {
     private Checked check(BACnetAddress source, PropertyCodec.WriteRequest req) {
         ObjectIdentifier object = database.resolve(req.object());
         Priority priority = req.priority() >= 1 && req.priority() <= 16 ? Priority.of((int) req.priority()) : null;
-        RemoteWrite w = new RemoteWrite(Instant.now(), source, object, req.reference(), req.value(), priority);
-        boolean permitted;
-        try {
-            permitted = config.writePolicy().permits(w);
-        } catch (RuntimeException e) {
-            stats.listenerFailures.increment();
-            permitted = false;
-        }
+        RemoteWrite w = new RemoteWrite(Instant.now(), source, object, req.reference(), req.value(), priority,
+                requester(source));
+        WritePolicy policy = config.writePolicy();
+        String refused = refusal(policy::permits, w, "write policy", policy == WritePolicy.denyAll(), source,
+                w.requester() != null);
         String what = object + " " + req.reference().property().name()
                 + (priority != null ? " @" + priority.level() : "");
-        return new Checked(w, req.priority(), what, permitted);
+        return new Checked(w, req.priority(), what, refused);
     }
 
     private BACnetError deny(Checked checked) {
         stats.writesDenied.increment();
-        diagnostics.emit(Kind.WRITE_DENIED, checked.write().peer(), checked.what());
+        diagnostics.emit(Kind.WRITE_DENIED, checked.write().peer(), checked.what() + ": " + checked.refused());
         return new BACnetError(ErrorClass.SECURITY, ErrorCode.WRITE_ACCESS_DENIED);
     }
 

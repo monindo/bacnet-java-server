@@ -20,6 +20,11 @@ import java.util.Objects;
 public record TimeSynchronization(Instant received, BACnetAddress peer, BACnetValue.Date date, BACnetValue.Time time,
                                   boolean utc) {
 
+    /**
+     * Checks the components.
+     *
+     * @throws NullPointerException if a component is {@code null}
+     */
     public TimeSynchronization {
         Objects.requireNonNull(received, "received");
         Objects.requireNonNull(peer, "peer");

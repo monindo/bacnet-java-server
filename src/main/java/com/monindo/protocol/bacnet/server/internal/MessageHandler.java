@@ -211,8 +211,9 @@ final class MessageHandler extends ServiceHandler {
 
     private <T> Answer decide(BACnetAddress source, Apdu.ConfirmedRequest c, Predicate<RemoteRequest<T>> handler,
                               T request, String what) {
-        if (!permits(handler, request(source, true, request))) {
-            denied(source, c.serviceChoice(), what);
+        String refused = refusal(handler, request(source, true, request), "service handler", false, source, true);
+        if (refused != null) {
+            denied(source, c.serviceChoice(), what + ": " + refused);
             return error(c.invokeId(), c.serviceChoice(), SERVICE_REQUEST_DENIED);
         }
         accepted(source, c.serviceChoice(), what);

@@ -7,10 +7,14 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 
 /**
- * The bounded queue of confirmed requests and the workers that execute them. A request that calls application code (a
+ * The bounded queue of confirmed requests and the workers that execute them. The workers are the scheduler's own
+ * threads, or, in shared mode, tasks on an executor that several servers share (the virtual devices of one virtual
+ * network): at most {@code workerCount} tasks of this scheduler run there at once, with the same ordering rules. A request that calls application code (a
  * write, a device management action, an object creation...) runs in the order received from its peer, one per peer,
  * and such requests never hold every worker: with more than one worker, one is always free for reads. With one worker,
  * execution is strictly in the order received.
@@ -30,11 +34,24 @@ final class RequestScheduler {
     private final List<Thread> workers = new ArrayList<>();
     private int gated;
     private boolean stopped;
+    /** The shared executor, or {@code null} when the scheduler has its own threads. */
+    private Executor shared;
+    /** Tasks of this scheduler running or waiting on the shared executor. */
+    private int sharedTasks;
+    /** Requests of this scheduler running on the shared executor now. */
+    private int sharedRunning;
 
     RequestScheduler(int capacity, int workerCount) {
         this.capacity = capacity;
         this.workerCount = workerCount;
         this.maxGated = Math.max(1, workerCount - 1);
+    }
+
+    /** Starts in shared mode: the requests run on {@code executor}, never more than the worker count at once. */
+    void startShared(Executor executor) {
+        synchronized (lock) {
+            shared = executor;
+        }
     }
 
     /**
@@ -65,7 +82,52 @@ final class RequestScheduler {
             }
             queue.add(new Job(peer, callsApplication, task));
             lock.notifyAll();
+            if (shared != null) {
+                submitShared();
+            }
             return true;
+        }
+    }
+
+    /** Adds a task on the shared executor while this scheduler has fewer than its worker count there. Lock held. */
+    private void submitShared() {
+        if (sharedTasks >= workerCount || sharedTasks >= queue.size() + sharedRunning) {
+            return;
+        }
+        sharedTasks++;
+        try {
+            shared.execute(this::drainShared);
+        } catch (RejectedExecutionException e) {
+            sharedTasks--; // the executor is shut down: the queued requests stay unanswered, as on stop
+        }
+    }
+
+    /** A task on the shared executor: runs the requests that may run now, then ends. */
+    private void drainShared() {
+        while (true) {
+            Job job;
+            synchronized (lock) {
+                job = stopped ? null : next();
+                if (job == null) {
+                    sharedTasks--;
+                    return;
+                }
+                sharedRunning++;
+            }
+            try {
+                job.task().run();
+            } finally {
+                synchronized (lock) {
+                    sharedRunning--;
+                    if (job.gated()) {
+                        gated--;
+                        busy.remove(job.peer());
+                    }
+                    if (!stopped && !queue.isEmpty()) {
+                        submitShared(); // a request that waited for this peer may run now
+                    }
+                }
+            }
         }
     }
 

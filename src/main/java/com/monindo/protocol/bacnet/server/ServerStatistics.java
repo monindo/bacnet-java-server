@@ -6,7 +6,7 @@ package com.monindo.protocol.bacnet.server;
  * @param datagramsReceived       datagrams received
  * @param datagramsSent           datagrams sent
  * @param datagramsDropped        datagrams dropped (malformed, wrong length, own broadcast, peer filter, rate limit,
- *                                communication disabled)
+ *                                communication disabled, discarded by the router of a gateway node)
  * @param requestsServed          confirmed requests answered (ACK, Error, Reject or Abort)
  * @param requestsRejected        confirmed requests answered with Reject or Abort
  * @param requestsDropped         confirmed requests dropped by the queue bound or the request rate limit

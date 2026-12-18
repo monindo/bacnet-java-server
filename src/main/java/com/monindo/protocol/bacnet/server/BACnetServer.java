@@ -51,34 +51,77 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * BACnet/IP server: one Device object and the application's analog, binary and multi-state objects,
- * served with ReadProperty, ReadPropertyMultiple, WriteProperty, WritePropertyMultiple, SubscribeCOV,
- * SubscribeCOVProperty, Who-Is and Who-Has, with DeviceCommunicationControl and ReinitializeDevice for device
- * management and TimeSynchronization / UTCTimeSynchronization handed to an optional listener. Responses too long for
- * the requester are sent in segments when it accepts them. Every other confirmed service is rejected with
- * {@code unrecognized-service}.
+ * A BACnet server: it serves a Device object and the objects of the application to the BACnet network.
  *
- * <p><b>Security defaults.</b> The bind address has no default. Writes from the network are refused until the
- * application installs a {@link WritePolicy} ({@link Builder#writePolicy}). Object_Identifier, Object_Type, Object_Name
- * and every property the model marks read-only are never writable; values are checked for datatype and range before
- * they are committed. Every committed or refused write is reported as a diagnostic event. DeviceCommunicationControl
- * and ReinitializeDevice are refused until the application installs a {@link DeviceControlPolicy}
- * ({@link Builder#deviceControlPolicy}); the server never restarts anything itself. BACnet/IP has no
- * authentication: protect the network with segmentation and a firewall.
+ * {@snippet class=JavadocSnippetsTest region=quick-start}
  *
- * <p><b>Threads.</b> One receive thread decodes datagrams and queues confirmed requests (bounded). Request workers
- * ({@link ServerLimits#maxConcurrentRequests()}) execute them, ask the policies and send the answers. Requests that
- * ask a policy run in order for one peer, and never take every worker, so a slow policy does not delay reads. A
- * scheduler drives segment and COV timers. The callback executor runs listeners one at a time, in order, and
- * diagnostic events one at a time on their own: a slow listener delays the next listener call, not the requests.
- * Executors given to the builder are never shut down by the server.
+ * <h2 id="lifecycle">Lifecycle</h2>
+ * Make a server with {@link #builder()}, and add its objects with {@link #addObject(LocalObject)}.
+ * {@link #start()} opens the socket and serves the requests. Then the application gives the values of its process:
+ * {@link #updatePresentValue(ObjectIdentifier, BACnetValue)} for an input, and
+ * {@link #presentValue(ObjectIdentifier)} to read what the network commanded on an output. {@link #close()} stops
+ * the server; it cannot start again.
  *
- * <p>The methods that change objects ({@link #updatePresentValue}, {@link #command}, ...) are thread-safe and may be
- * called before or after {@link #start()}; they trigger COV notifications.
+ * <p>The server runs on BACnet/IP by default. {@link Builder#bindAddress(InetAddress)} with an IPv6 address makes a
+ * BACnet/IPv6 server, and {@link Builder#secureConnect(SecureConnect)} a BACnet/SC server.
+ * {@link Builder#node(BACnetNode)} shares the socket and the Device identity with a client of the same application.
+ *
+ * <h2 id="security">What the network can do</h2>
+ * The server answers reads, Who-Is, Who-Has and COV subscriptions. It refuses each request that changes something,
+ * until the application installs a policy or a handler for it:
+ *
+ * <table class="striped">
+ *   <caption>Requests that change the device</caption>
+ *   <thead>
+ *     <tr><th scope="col">Request</th><th scope="col">Allow it with</th></tr>
+ *   </thead>
+ *   <tbody>
+ *     <tr><th scope="row">WriteProperty, WritePropertyMultiple</th>
+ *         <td>{@link Builder#writePolicy(WritePolicy)}</td></tr>
+ *     <tr><th scope="row">DeviceCommunicationControl, ReinitializeDevice</th>
+ *         <td>{@link Builder#deviceControlPolicy(DeviceControlPolicy)}, and
+ *         {@link Builder#reinitializeHandler(Consumer)} to restart</td></tr>
+ *     <tr><th scope="row">CreateObject, DeleteObject</th>
+ *         <td>{@link Builder#objectManagementPolicy(ObjectManagementPolicy)}</td></tr>
+ *     <tr><th scope="row">AddListElement, RemoveListElement</th>
+ *         <td>{@link Builder#listElementPolicy(ListElementPolicy)}</td></tr>
+ *     <tr><th scope="row">AtomicWriteFile</th><td>{@link Builder#fileWritePolicy(FileWritePolicy)}</td></tr>
+ *     <tr><th scope="row">AcknowledgeAlarm</th>
+ *         <td>{@link Builder#alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy)}</td></tr>
+ *     <tr><th scope="row">PrivateTransfer, text messages, LifeSafetyOperation, audit, AuthRequest</th>
+ *         <td>the handler of the service in {@link Builder}</td></tr>
+ *   </tbody>
+ * </table>
+ *
+ * <p>The network can never write Object_Identifier, Object_Type, Object_Name, or a property that the model marks
+ * read-only. The server checks the datatype and the range of each value before it commits it, and reports each
+ * write that it commits or refuses as a diagnostic event. The server never restarts anything itself.
+ *
+ * <p>BACnet/IP has no authentication: anyone on the network can send a request, with any source address. Protect the
+ * network with segmentation and a firewall, and see {@link Builder#peerFilter(Predicate)}.
+ *
+ * <h2 id="threads">Threads</h2>
+ * One receive thread decodes the datagrams, and puts the confirmed requests in a bounded queue. Request workers
+ * ({@link ServerLimits#maxConcurrentRequests()}) execute them, ask the policies and send the answers. The requests
+ * that ask a policy run in order for one peer, and never take all workers: a slow policy does not delay the reads. A
+ * scheduler runs the timers of segments and COV subscriptions. The callback executor runs the listeners one at a time,
+ * in order, and the diagnostic events one at a time on their own: a slow listener delays the next listener call, not
+ * the requests. The server never shuts down an executor that the application gives.
+ *
+ * <p>The methods that change objects, such as {@link #updatePresentValue(ObjectIdentifier, BACnetValue)} and
+ * {@link #command(ObjectIdentifier, BACnetValue, Priority)}, are thread-safe. Call them before or after
+ * {@link #start()}; they cause COV notifications.
+ *
+ * @spec https://bacnet.org/ ANSI/ASHRAE Standard 135-2020, BACnet: A Data Communication Protocol for Building
+ *       Automation and Control Networks
  */
 public interface BACnetServer extends AutoCloseable {
 
-    /** A new builder. */
+    /**
+     * Makes a builder of a server.
+     *
+     * @return a new builder
+     */
     static Builder builder() {
         return new Builder();
     }
@@ -111,22 +154,40 @@ public interface BACnetServer extends AutoCloseable {
      */
     void resetToFactoryDefaults() throws java.io.IOException;
 
+    /**
+     * Whether the server serves requests.
+     *
+     * @return {@code true} after {@link #start()}, until {@link #close()}
+     */
     boolean isRunning();
 
-    /** The Device object's identifier. */
+    /**
+     * The Device object's identifier.
+     *
+     * @return the identifier of the Device object
+     */
     DeviceIdentifier device();
 
     /**
      * The bound local address, or {@code null} when not running. On BACnet/SC: the hub function's listening address,
      * {@code null} when the server has no hub function.
+     *
+     * @return the address, or {@code null}
      */
     InetSocketAddress localAddress();
 
+    /**
+     * The statistics of the server, since it was built.
+     *
+     * @return a copy of the counters at the time of the call
+     */
     ServerStatistics statistics();
 
     /**
      * The communication state set by DeviceCommunicationControl: {@link CommunicationState#ENABLED}
      * unless a permitted request disabled it.
+     *
+     * @return the state
      */
     CommunicationState communicationState();
 
@@ -141,6 +202,7 @@ public interface BACnetServer extends AutoCloseable {
      * configuration tool can answer with You-Are (see {@link Builder#youAreListener}). Nothing is sent while the
      * server is not running or communication is not enabled.
      *
+     * @param serialNumber the serial number of this device
      * @throws NullPointerException if {@code serialNumber} is null
      */
     void sendWhoAmI(String serialNumber);
@@ -150,6 +212,7 @@ public interface BACnetServer extends AutoCloseable {
      * model and serial number. It answers a Who-Am-I that {@link Builder#whoAmIListener} reported. Nothing is sent
      * while the server is not running or communication is not enabled.
      *
+     * @param request the device, and the identifier or the MAC address that it gets
      * @return a stage that completes once the datagram is handed to the network, or when nothing is sent
      * @throws NullPointerException if {@code request} is null
      */
@@ -160,31 +223,51 @@ public interface BACnetServer extends AutoCloseable {
     /**
      * Adds an object. Database_Revision is incremented.
      *
+     * @param object the object
      * @throws IllegalArgumentException if its identifier or name is already used
      * @throws IllegalStateException    if {@link ServerLimits#maxObjects()} is reached
      */
     void addObject(LocalObject object);
 
-    /** Removes an object and its COV subscriptions; {@code false} if it was not there. The Device object stays. */
+    /**
+     * Removes an object and its COV subscriptions; {@code false} if it was not there. The Device object stays.
+     *
+     * @param object the object
+     * @return {@code true} if the server removed the object
+     */
     boolean removeObject(ObjectIdentifier object);
 
-    /** The identifiers of the objects served, the Device object first. */
+    /**
+     * The identifiers of the objects served, the Device object first.
+     *
+     * @return the identifiers, in an unmodifiable list
+     */
     List<ObjectIdentifier> objects();
 
     /**
      * The current Present_Value of an object.
      *
+     * @param object the object
+     * @return the Present_Value
      * @throws IllegalArgumentException if the object is unknown
      */
     BACnetValue presentValue(ObjectIdentifier object);
 
-    /** The current Out_Of_Service of an object. */
+    /**
+     * The current Out_Of_Service of an object.
+     *
+     * @param object the object
+     * @return the Out_Of_Service
+     * @throws IllegalArgumentException if the object is unknown
+     */
     boolean outOfService(ObjectIdentifier object);
 
     /**
      * Sets the value an input measures, or the Present_Value of a non-commandable value object. While an input is out
      * of service, the measured value is kept and Present_Value stays as the network set it.
      *
+     * @param object the object
+     * @param value  the new value
      * @throws IllegalArgumentException if the object is unknown or the value has the wrong datatype or range
      * @throws IllegalStateException    for a commandable object (use {@link #command})
      */
@@ -194,21 +277,40 @@ public interface BACnetServer extends AutoCloseable {
      * Commands a commandable object locally: writes {@code value} into slot {@code priority} of its priority array,
      * or clears the slot when {@code value} is {@link BACnetValue.Null}.
      *
+     * @param object the object
+     * @param value    the value, or {@link BACnetValue.Null} to clear the slot
+     * @param priority the slot of the priority array
      * @throws IllegalArgumentException if the object is unknown or the value has the wrong datatype or range
      * @throws IllegalStateException    if the object is not commandable
      */
     void command(ObjectIdentifier object, BACnetValue value, Priority priority);
 
-    /** Sets Out_Of_Service. Clearing it on an input restores the measured value. */
+    /**
+     * Sets Out_Of_Service. Clearing it on an input restores the measured value.
+     *
+     * @param object the object
+     * @param outOfService the new Out_Of_Service
+     * @throws IllegalArgumentException if the object is unknown
+     */
     void setOutOfService(ObjectIdentifier object, boolean outOfService);
 
     /**
      * Sets Reliability (BACnetReliability; 0 = no-fault-detected). Any other value sets the fault flag of
      * Status_Flags.
+     *
+     * @param object the object
+     * @param reliability the BACnetReliability number, 0 to 65535
+     * @throws IllegalArgumentException if the object is unknown, or the number is out of range
      */
     void setReliability(ObjectIdentifier object, int reliability);
 
-    /** Sets the overridden flag of Status_Flags (a local override of the physical point). */
+    /**
+     * Sets the overridden flag of Status_Flags (a local override of the physical point).
+     *
+     * @param object the object
+     * @param overridden {@code true} if a local override sets the physical point
+     * @throws IllegalArgumentException if the object is unknown
+     */
     void setOverridden(ObjectIdentifier object, boolean overridden);
 
     /**
@@ -232,11 +334,28 @@ public interface BACnetServer extends AutoCloseable {
     /**
      * As {@link #logRecord(ObjectIdentifier, Instant, BACnetValue)}, with the Status_Flags of the logged object
      * (in-alarm, fault, overridden, out-of-service), kept in the record as a polled log keeps them.
+     *
+     * @param trendLog     a Trend Log of this server
+     * @param time         when the value was taken (year 1900 to 2154)
+     * @param value        the value, of a type that {@link #logRecord(ObjectIdentifier, Instant, BACnetValue)} accepts
+     * @param inAlarm      the in-alarm flag of the logged object
+     * @param fault        the fault flag of the logged object
+     * @param overridden   the overridden flag of the logged object
+     * @param outOfService the out-of-service flag of the logged object
+     * @return {@code false} when a full log with Stop_When_Full refused the record
+     * @throws IllegalArgumentException if the object is not a Trend Log of this server, or the value or the time cannot
+     *                                  be logged
      */
     boolean logRecord(ObjectIdentifier trendLog, Instant time, BACnetValue value, boolean inAlarm, boolean fault,
                       boolean overridden, boolean outOfService);
 
-    /** The content of a File object (a copy). */
+    /**
+     * The content of a File object (a copy).
+     *
+     * @param file a File object of this server
+     * @return a copy of the content
+     * @throws IllegalArgumentException if the object is not a File object of this server
+     */
     byte[] fileContent(ObjectIdentifier file);
 
     /**
@@ -244,6 +363,9 @@ public interface BACnetServer extends AutoCloseable {
      * with {@link Builder#deviceProperty} for the Device object. A list or an array is a
      * {@link BACnetValue.ValueList}.
      *
+     * @param object the object
+     * @param property the property that the application added
+     * @return the value
      * @throws IllegalArgumentException if the object is unknown or the application did not add the property to it
      */
     BACnetValue property(ObjectIdentifier object, PropertyIdentifier property);
@@ -252,6 +374,9 @@ public interface BACnetServer extends AutoCloseable {
      * Changes the value of a property the application added. COV subscribers to it are notified. It needs no
      * {@link WritePolicy}: the policy is for writes from the network.
      *
+     * @param object the object
+     * @param property the property that the application added
+     * @param value    the new value
      * @throws IllegalArgumentException if the object is unknown, the application did not add the property to it, or
      *                                  the value has not the datatype the property was declared with
      */
@@ -260,6 +385,8 @@ public interface BACnetServer extends AutoCloseable {
     /**
      * Replaces the content of a File object (copied).
      *
+     * @param file    a File object of this server
+     * @param content the new content; the server copies it
      * @throws IllegalArgumentException if the object is not a File of this server or the content is longer than its
      *                                  maximum size
      */
@@ -272,6 +399,9 @@ public interface BACnetServer extends AutoCloseable {
      * The server sends no event notification. An analog object built with {@link LocalObject.OutOfRange} sets its own
      * Event_State from Present_Value; this call still forces it (the algorithm resumes at the next evaluation).
      *
+     * @param object the object
+     * @param state  the new event state
+     * @param time   when the transition occurred
      * @throws IllegalArgumentException if the object is unknown or has no event reporting
      */
     void setEventState(ObjectIdentifier object, EventState state, Instant time);
@@ -329,6 +459,7 @@ public interface BACnetServer extends AutoCloseable {
         private Consumer<RemoteRequest<WriteGroupRequest>> writeGroupListener;
         private boolean acceptNonStandardWriteGroup;
         private boolean reexecuteSegmentedReads;
+        private boolean anomalyReports;
         private Consumer<RemoteRequest<YouAreRequest>> youAreListener;
         private Consumer<RemoteRequest<WhoAmIRequest>> whoAmIListener;
         private Predicate<RemoteRequest<AuditNotificationRequest>> auditNotificationHandler;
@@ -361,6 +492,10 @@ public interface BACnetServer extends AutoCloseable {
          * <p>On a BACnet/SC node, {@link #networkPort(ScNetworkPort)} is required here, and {@link #hub(ScHub)} and
          * {@link #directConnect(ScDirectAccept)} are allowed. Build the server before anything starts the node. The hub
          * function and the direct listener open when the node starts and close with the server.
+         *
+         * @param node a node that {@link BACnetNode#builder()} made, with a Device identity
+         * @return this builder
+         * @throws IllegalArgumentException if the node was not made by {@link BACnetNode#builder()}
          */
         public Builder node(BACnetNode node) {
             if (!(Objects.requireNonNull(node, "node") instanceof DefaultBACnetNode n)) {
@@ -373,6 +508,11 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Device instance (0..4194302; 4194303 is the wildcard) and Object_Name. The name must be unique on the
          * BACnet internetwork.
+         *
+         * @param instance the instance of the Device object, 0 to 4194302
+         * @param name     the Object_Name of the Device object, not empty
+         * @return this builder
+         * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
          */
         public Builder device(int instance, String name) {
             nodeOptions.add("device");
@@ -387,7 +527,14 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** Vendor_Identifier (0..65535, assigned by ASHRAE) and Vendor_Name. */
+        /**
+         * Vendor_Identifier (0..65535, assigned by ASHRAE) and Vendor_Name.
+         *
+         * @param id   the Vendor_Identifier, 0 to 65535
+         * @param name the Vendor_Name
+         * @return this builder
+         * @throws IllegalArgumentException if the identifier is out of range, or the name is too long
+         */
         public Builder vendor(int id, String name) {
             nodeOptions.add("vendor");
             if (id < 0 || id > 0xFFFF) {
@@ -398,30 +545,65 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
+        /**
+         * The Model_Name of the Device object; {@code bacnet-server} by default.
+         *
+         * @param name the name
+         * @return this builder
+         * @throws IllegalArgumentException if the name is too long
+         */
         public Builder modelName(String name) {
             nodeOptions.add("modelName");
             this.modelName = text(name, "model name");
             return this;
         }
 
+        /**
+         * The Firmware_Revision of the Device object.
+         *
+         * @param revision the revision
+         * @return this builder
+         * @throws IllegalArgumentException if the text is too long
+         */
         public Builder firmwareRevision(String revision) {
             nodeOptions.add("firmwareRevision");
             this.firmwareRevision = text(revision, "firmware revision");
             return this;
         }
 
+        /**
+         * The Application_Software_Version of the Device object.
+         *
+         * @param version the version
+         * @return this builder
+         * @throws IllegalArgumentException if the text is too long
+         */
         public Builder applicationSoftwareVersion(String version) {
             nodeOptions.add("applicationSoftwareVersion");
             this.applicationSoftwareVersion = text(version, "application software version");
             return this;
         }
 
+        /**
+         * The Description of the Device object; none by default.
+         *
+         * @param description the description
+         * @return this builder
+         * @throws IllegalArgumentException if the text is too long
+         */
         public Builder description(String description) {
             nodeOptions.add("description");
             this.description = text(description, "description");
             return this;
         }
 
+        /**
+         * The Location of the Device object; none by default.
+         *
+         * @param location the location
+         * @return this builder
+         * @throws IllegalArgumentException if the text is too long
+         */
         public Builder location(String location) {
             nodeOptions.add("location");
             this.location = text(location, "location");
@@ -429,9 +611,13 @@ public interface BACnetServer extends AutoCloseable {
         }
 
         /**
-         * Binds the socket to one local address. An IPv4 address makes a BACnet/IP server, whose broadcast address is used
+         * Binds the socket to one local address. An IPv4 address makes a BACnet/IP server, whose broadcast address is
+         * used
          * unless set explicitly. An IPv6 address of one interface makes a BACnet/IPv6 server, which joins its
          * {@link #multicastGroup(InetAddress)} on that interface.
+         *
+         * @param address the address of the interface on the BACnet network
+         * @return this builder
          */
         public Builder bindAddress(InetAddress address) {
             nodeOptions.add("bindAddress");
@@ -441,7 +627,11 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** Binds the socket to every interface (0.0.0.0). An explicit choice: it widens the attack surface. */
+        /**
+         * Binds the socket to every interface (0.0.0.0). An explicit choice: it widens the attack surface.
+         *
+         * @return this builder
+         */
         public Builder bindAllInterfaces() {
             nodeOptions.add("bindAllInterfaces");
             this.bindAddress = null;
@@ -449,7 +639,13 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** UDP port, default 47808. 0 binds an ephemeral port (tests). */
+        /**
+         * UDP port, default 47808. 0 binds an ephemeral port (tests).
+         *
+         * @param port the port, 0 to 65535
+         * @return this builder
+         * @throws IllegalArgumentException if the port is out of range
+         */
         public Builder port(int port) {
             nodeOptions.add("port");
             if (port < 0 || port > 0xFFFF) {
@@ -459,7 +655,13 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** Destination of broadcast I-Ams. Default: the bound interface's directed broadcast. */
+        /**
+         * Destination of broadcast I-Ams. Default: the bound interface's directed broadcast.
+         *
+         * @param address an IPv4 address
+         * @return this builder
+         * @throws IllegalArgumentException if the address is not IPv4
+         */
         public Builder broadcastAddress(InetAddress address) {
             nodeOptions.add("broadcastAddress");
             Objects.requireNonNull(address, "address");
@@ -473,6 +675,10 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * The multicast group of a BACnet/IPv6 network. Every node of the network uses the same one. Default:
          * {@code ff02::bac0}, the local link.
+         *
+         * @param group an IPv6 multicast address
+         * @return this builder
+         * @throws IllegalArgumentException if the group is not an IPv6 multicast address
          */
         public Builder multicastGroup(InetAddress group) {
             nodeOptions.add("multicastGroup");
@@ -486,6 +692,10 @@ public interface BACnetServer extends AutoCloseable {
 
         /**
          * UDP port broadcasts are sent to. Default: the local port, or 47808 when the local port is ephemeral.
+         *
+         * @param port the port, 1 to 65535
+         * @return this builder
+         * @throws IllegalArgumentException if the port is out of range
          */
         public Builder broadcastPort(int port) {
             nodeOptions.add("broadcastPort");
@@ -496,14 +706,26 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** APDU_Timeout: wait for a Segment-ACK or a notification's ACK before retrying, 100 ms..60 s; default 3 s. */
+        /**
+         * APDU_Timeout: wait for a Segment-ACK or a notification's ACK before retrying, 100 ms..60 s; default 3 s.
+         *
+         * @param timeout the time, 100 ms to 60 s
+         * @return this builder
+         * @throws IllegalArgumentException if the time is out of range
+         */
         public Builder apduTimeout(Duration timeout) {
             nodeOptions.add("apduTimeout");
             this.apduTimeout = duration(timeout, Duration.ofMillis(100), Duration.ofSeconds(60), "APDU timeout");
             return this;
         }
 
-        /** Number_Of_APDU_Retries, 0..10; default 3. */
+        /**
+         * Number_Of_APDU_Retries, 0..10; default 3.
+         *
+         * @param retries the number, 0 to 10
+         * @return this builder
+         * @throws IllegalArgumentException if the number is out of range
+         */
         public Builder retries(int retries) {
             nodeOptions.add("retries");
             if (retries < 0 || retries > 10) {
@@ -513,7 +735,13 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** APDU_Segment_Timeout; default the APDU timeout. */
+        /**
+         * APDU_Segment_Timeout; default the APDU timeout.
+         *
+         * @param timeout the time, 100 ms to 60 s
+         * @return this builder
+         * @throws IllegalArgumentException if the time is out of range
+         */
         public Builder segmentTimeout(Duration timeout) {
             nodeOptions.add("segmentTimeout");
             this.segmentTimeout = duration(timeout, Duration.ofMillis(100), Duration.ofSeconds(60), "segment timeout");
@@ -524,6 +752,12 @@ public interface BACnetServer extends AutoCloseable {
          * Adds a proprietary property (identifier 512 and above) to the Device object. Network writes to it are
          * refused; change it with {@link BACnetServer#setProperty}. At most
          * {@value LocalObject#MAX_ADDED_PROPERTIES}.
+         *
+         * @param property the property, 512 or more
+         * @param value    its first value
+         * @return this builder
+         * @throws IllegalArgumentException if the identifier is less than 512, or the property is already added
+         * @throws IllegalStateException    if the Device object already has the most added properties
          */
         public Builder deviceProperty(PropertyIdentifier property, BACnetValue value) {
             if (property.value() < LocalObject.FIRST_PROPRIETARY_PROPERTY) {
@@ -540,7 +774,12 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** Decides which writes from the network are executed. Default {@link WritePolicy#denyAll()}. */
+        /**
+         * Decides which writes from the network are executed. Default {@link WritePolicy#denyAll()}.
+         *
+         * @param policy the policy
+         * @return this builder
+         */
         public Builder writePolicy(WritePolicy policy) {
             this.writePolicy = Objects.requireNonNull(policy, "policy");
             return this;
@@ -549,6 +788,9 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Decides which DeviceCommunicationControl and ReinitializeDevice requests are executed. Default
          * {@link DeviceControlPolicy#denyAll()}: both are refused with services/service-request-denied.
+         *
+         * @param policy the policy
+         * @return this builder
          */
         public Builder deviceControlPolicy(DeviceControlPolicy policy) {
             this.deviceControlPolicy = Objects.requireNonNull(policy, "policy");
@@ -562,6 +804,8 @@ public interface BACnetServer extends AutoCloseable {
          * call. The server keeps its copy as characters, never logs it, and overwrites it on {@link #close()}. The
          * password travels in clear text on BACnet/IP: it is a guard against mistakes, not a security control.
          *
+         * @param password the password, 1 to 20 characters
+         * @return this builder
          * @throws IllegalArgumentException if it is empty or longer than 20 characters
          */
         public Builder deviceControlPassword(char[] password) {
@@ -574,6 +818,9 @@ public interface BACnetServer extends AutoCloseable {
          * Receives each accepted coldstart, warmstart or activate-changes ReinitializeDevice, on the callback executor,
          * after the SimpleACK was sent. What to restart is the application's decision; the server does
          * nothing else. Default: none, and every ReinitializeDevice is refused with services/service-request-denied.
+         *
+         * @param handler the handler
+         * @return this builder
          */
         public Builder reinitializeHandler(Consumer<RemoteDeviceControl.Reinitialize> handler) {
             this.reinitializeHandler = Objects.requireNonNull(handler, "handler");
@@ -583,6 +830,9 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Receives each TimeSynchronization and UTCTimeSynchronization, on the callback executor. The server never sets
          * a clock. Default: none (they are counted and discarded, and not listed in Protocol_Services_Supported).
+         *
+         * @param listener the listener
+         * @return this builder
          */
         public Builder timeSyncListener(Consumer<TimeSynchronization> listener) {
             this.timeSyncListener = Objects.requireNonNull(listener, "listener");
@@ -592,13 +842,21 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Decides which CreateObject and DeleteObject requests are executed. Default
          * {@link ObjectManagementPolicy#denyAll()}: both are refused with services/service-request-denied.
+         *
+         * @param policy the policy
+         * @return this builder
          */
         public Builder objectManagementPolicy(ObjectManagementPolicy policy) {
             this.objectManagementPolicy = Objects.requireNonNull(policy, "policy");
             return this;
         }
 
-        /** Who may add and remove list elements. Default: {@link ListElementPolicy#denyAll()}. */
+        /**
+         * Who may add and remove list elements. Default: {@link ListElementPolicy#denyAll()}.
+         *
+         * @param policy the policy
+         * @return this builder
+         */
         public Builder listElementPolicy(ListElementPolicy policy) {
             this.listElementPolicy = Objects.requireNonNull(policy, "policy");
             return this;
@@ -607,6 +865,9 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Executes a vendor's own service (PrivateTransfer). The result answers the confirmed form; an empty result
          * refuses it. Without a handler the server does not execute the service.
+         *
+         * @param handler the handler: the answer, or empty to refuse
+         * @return this builder
          */
         public Builder privateTransferHandler(
                 Function<RemoteRequest<PrivateTransfer>, Optional<PrivateTransfer>> handler) {
@@ -614,19 +875,34 @@ public interface BACnetServer extends AutoCloseable {
             return this;
         }
 
-        /** Takes text messages; {@code false} refuses a confirmed one. */
+        /**
+         * Takes text messages; {@code false} refuses a confirmed one.
+         *
+         * @param handler the handler: {@code true} to accept
+         * @return this builder
+         */
         public Builder textMessageHandler(Predicate<RemoteRequest<TextMessage>> handler) {
             this.textMessageHandler = Objects.requireNonNull(handler, "handler");
             return this;
         }
 
-        /** Executes LifeSafetyOperation; {@code false} refuses it. The server changes nothing by itself. */
+        /**
+         * Executes LifeSafetyOperation; {@code false} refuses it. The server changes nothing by itself.
+         *
+         * @param handler the handler: {@code true} to accept
+         * @return this builder
+         */
         public Builder lifeSafetyHandler(Predicate<RemoteRequest<LifeSafetyOperationRequest>> handler) {
             this.lifeSafetyHandler = Objects.requireNonNull(handler, "handler");
             return this;
         }
 
-        /** Receives WriteGroup requests. The server writes nothing by itself. */
+        /**
+         * Receives WriteGroup requests. The server writes nothing by itself.
+         *
+         * @param listener the listener
+         * @return this builder
+         */
         public Builder writeGroupListener(Consumer<RemoteRequest<WriteGroupRequest>> listener) {
             this.writeGroupListener = Objects.requireNonNull(listener, "listener");
             return this;
@@ -636,6 +912,9 @@ public interface BACnetServer extends AutoCloseable {
          * Whether {@link #writeGroupListener} also gets WriteGroup requests in the other
          * {@link com.monindo.protocol.bacnet.type.WriteGroupLayout layouts}, as some stacks send them. Default
          * {@code false}: such a request is dropped, and a diagnostic event names its layout.
+         *
+         * @param accept {@code true} to give these requests to the listener
+         * @return this builder
          */
         public Builder acceptNonStandardWriteGroup(boolean accept) {
             this.acceptNonStandardWriteGroup = accept;
@@ -645,6 +924,9 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Receives the You-Are requests that name this vendor and model. The server does not change its identity: the
          * application checks the serial number and decides.
+         *
+         * @param listener the listener
+         * @return this builder
          */
         public Builder youAreListener(Consumer<RemoteRequest<YouAreRequest>> listener) {
             this.youAreListener = Objects.requireNonNull(listener, "listener");
@@ -655,32 +937,55 @@ public interface BACnetServer extends AutoCloseable {
          * Receives the Who-Am-I requests of devices that ask for an identity. The server answers nothing by itself:
          * the application checks the sender and the serial number, which anyone on the network can forge, and calls
          * {@link BACnetServer#broadcastYouAre} if it assigns one.
+         *
+         * @param listener the listener
+         * @return this builder
          */
         public Builder whoAmIListener(Consumer<RemoteRequest<WhoAmIRequest>> listener) {
             this.whoAmIListener = Objects.requireNonNull(listener, "listener");
             return this;
         }
 
-        /** Takes audit notifications; {@code false} refuses a confirmed one. */
+        /**
+         * Takes audit notifications; {@code false} refuses a confirmed one.
+         *
+         * @param handler the handler: {@code true} to accept
+         * @return this builder
+         */
         public Builder auditNotificationHandler(Predicate<RemoteRequest<AuditNotificationRequest>> handler) {
             this.auditNotificationHandler = Objects.requireNonNull(handler, "handler");
             return this;
         }
 
-        /** Answers AuditLogQuery from the application's audit log; an empty result refuses the query. */
+        /**
+         * Answers AuditLogQuery from the application's audit log; an empty result refuses the query.
+         *
+         * @param handler the handler: the answer, or empty to refuse
+         * @return this builder
+         */
         public Builder auditLogQueryHandler(
                 Function<RemoteRequest<AuditLogQueryRequest>, Optional<AuditLogQueryAck>> handler) {
             this.auditLogQueryHandler = Objects.requireNonNull(handler, "handler");
             return this;
         }
 
-        /** Answers AuthRequest; an empty result refuses it. The library issues no token by itself. */
+        /**
+         * Answers AuthRequest; an empty result refuses it. The library issues no token by itself.
+         *
+         * @param handler the handler: the answer, or empty to refuse
+         * @return this builder
+         */
         public Builder authRequestHandler(Function<RemoteRequest<AuthRequest>, Optional<AuthResponse>> handler) {
             this.authRequestHandler = Objects.requireNonNull(handler, "handler");
             return this;
         }
 
-        /** Receives every executed CreateObject (with the object created) and DeleteObject, on the callback executor. */
+        /**
+         * Receives every executed CreateObject (with the object created) and DeleteObject, on the callback executor.
+         *
+         * @param listener the listener
+         * @return this builder
+         */
         public Builder objectManagementListener(Consumer<RemoteObjectManagement> listener) {
             this.objectManagementListener = Objects.requireNonNull(listener, "listener");
             return this;
@@ -689,13 +994,21 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Decides which AtomicWriteFile requests are executed. Default {@link FileWritePolicy#denyAll()}: every one is
          * refused with services/file-access-denied.
+         *
+         * @param policy the policy
+         * @return this builder
          */
         public Builder fileWritePolicy(FileWritePolicy policy) {
             this.fileWritePolicy = Objects.requireNonNull(policy, "policy");
             return this;
         }
 
-        /** Receives every committed AtomicWriteFile, on the callback executor. */
+        /**
+         * Receives every committed AtomicWriteFile, on the callback executor.
+         *
+         * @param listener the listener
+         * @return this builder
+         */
         public Builder fileWriteListener(Consumer<RemoteFileWrite> listener) {
             this.fileWriteListener = Objects.requireNonNull(listener, "listener");
             return this;
@@ -704,19 +1017,32 @@ public interface BACnetServer extends AutoCloseable {
         /**
          * Decides which AcknowledgeAlarm requests are applied. Default {@link AlarmAcknowledgementPolicy#denyAll()}:
          * every one is refused with services/service-request-denied.
+         *
+         * @param policy the policy
+         * @return this builder
          */
         public Builder alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy policy) {
             this.alarmAcknowledgementPolicy = Objects.requireNonNull(policy, "policy");
             return this;
         }
 
-        /** Receives every applied AcknowledgeAlarm, on the callback executor. */
+        /**
+         * Receives every applied AcknowledgeAlarm, on the callback executor.
+         *
+         * @param listener the listener
+         * @return this builder
+         */
         public Builder alarmAcknowledgementListener(Consumer<RemoteAlarmAcknowledgement> listener) {
             this.alarmAcknowledgementListener = Objects.requireNonNull(listener, "listener");
             return this;
         }
 
-        /** Receives every committed write from the network, on the callback executor. */
+        /**
+         * Receives every committed write from the network, on the callback executor.
+         *
+         * @param listener the listener
+         * @return this builder
+         */
         public Builder writeListener(Consumer<RemoteWrite> listener) {
             this.writeListener = Objects.requireNonNull(listener, "listener");
             return this;
@@ -727,6 +1053,9 @@ public interface BACnetServer extends AutoCloseable {
          * serves requests received through it. Replaces the BACnet/IP options ({@link #bindAddress(InetAddress)},
          * {@link #bindAllInterfaces()}). {@link BACnetServer#start()} fails closed when the credentials are missing,
          * malformed or expired, or when no hub can be reached.
+         *
+         * @param settings the hub, the credentials and the timers
+         * @return this builder
          */
         public Builder secureConnect(SecureConnect settings) {
             nodeOptions.add("secureConnect");
@@ -740,6 +1069,9 @@ public interface BACnetServer extends AutoCloseable {
          * usually its own ({@code wss://127.0.0.1:<port>}). The hub itself does not accept direct connections: it
          * answers an Address-Resolution addressed to it with NAK OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED; see
          * {@link #directConnect(ScDirectAccept)} for the node.
+         *
+         * @param settings the settings of the hub function
+         * @return this builder
          */
         public Builder hub(ScHub settings) {
             this.hub = Objects.requireNonNull(settings, "settings");
@@ -751,6 +1083,9 @@ public interface BACnetServer extends AutoCloseable {
          * credentials, advertises "direct connections accepted" and answers Address-Resolution with the URIs in
          * {@code settings}. Needs {@link #secureConnect(SecureConnect)}; independent of {@link #hub(ScHub)}.
          * {@link BACnetServer#start()} fails closed when the listener cannot be opened.
+         *
+         * @param settings the settings of the direct connections
+         * @return this builder
          */
         public Builder directConnect(ScDirectAccept settings) {
             this.directAccept = Objects.requireNonNull(settings, "settings");
@@ -762,6 +1097,9 @@ public interface BACnetServer extends AutoCloseable {
          * certificate File objects. <b>Required</b> with {@link #secureConnect(SecureConnect)}, refused without it:
          * a device with an SC port serves the port and its Device_UUID, read-only unless the port has a store and the
          * {@link WritePolicy} permits writes (the default refuses every write).
+         *
+         * @param port the Network Port object
+         * @return this builder
          */
         public Builder networkPort(ScNetworkPort port) {
             this.networkPort = Objects.requireNonNull(port, "port");
@@ -770,21 +1108,37 @@ public interface BACnetServer extends AutoCloseable {
 
         /**
          * Datagrams whose UDP source does not pass the filter are dropped before they are decoded; on BACnet/SC the
-         * filter applies to the TCP peer of every hub connection, before the TLS handshake. Default: none (every
-         * peer is served). The source is not authenticated; see {@link WritePolicy}. The filter runs on the receive
-         * thread: it must be thread-safe and must not block. It does not apply to a data link.
+         * filter applies to the TCP peer of every hub connection, before the TLS handshake. A routed request (with a
+         * source network) must also pass with its original requester: a BACnet/IP sender on the network of the
+         * device's own gateway. Other routed requests are dropped. Default: none (every peer is served). The source
+         * is not authenticated; see {@link WritePolicy}. The filter runs on the receive thread: it must be
+         * thread-safe and must not block. It does not apply to a data link.
+         *
+         * @param filter {@code true} for a peer to serve
+         * @return this builder
          */
         public Builder peerFilter(Predicate<InetSocketAddress> filter) {
             this.peerFilter = Objects.requireNonNull(filter, "filter");
             return this;
         }
 
+        /**
+         * How the server answers a Who-Is; {@link IAmReply#BROADCAST} by default.
+         *
+         * @param reply the kind of answer
+         * @return this builder
+         */
         public Builder iAmReply(IAmReply reply) {
             this.iAmReply = Objects.requireNonNull(reply, "reply");
             return this;
         }
 
-        /** Broadcast an I-Am when the server starts; default {@code true}. */
+        /**
+         * Broadcast an I-Am when the server starts; default {@code true}.
+         *
+         * @param announce {@code true} to broadcast an I-Am
+         * @return this builder
+         */
         public Builder announceOnStart(boolean announce) {
             this.announceOnStart = announce;
             return this;
@@ -794,6 +1148,9 @@ public interface BACnetServer extends AutoCloseable {
          * Keeps what was changed after configuration across restarts. A request from the network that changes stored
          * data is then acknowledged only after the store committed it. Local API calls never wait for the store: their
          * changes are written shortly after. Default: none, nothing survives a restart. See {@link StateStore}.
+         *
+         * @param store the store
+         * @return this builder
          */
         public Builder stateStore(StateStore store) {
             this.stateStore = Objects.requireNonNull(store, "store");
@@ -810,47 +1167,96 @@ public interface BACnetServer extends AutoCloseable {
          * GetEventInformation, GetAlarmSummary and GetEnrollmentSummary. No other request is executed twice. The
          * repeated read counts against the same rate and segmentation limits as a new request. It also lets a forged
          * source address cause a new segmented answer each time.
+         *
+         * @param reexecute {@code true} to execute such a read again
+         * @return this builder
          */
         public Builder reexecuteSegmentedReads(boolean reexecute) {
             this.reexecuteSegmentedReads = reexecute;
             return this;
         }
 
+        /**
+         * The limits of the server: requests, subscriptions, objects and rates. {@link ServerLimits#defaults()} by
+         * default.
+         *
+         * @param limits the limits
+         * @return this builder
+         */
         public Builder limits(ServerLimits limits) {
             this.limits = Objects.requireNonNull(limits, "limits");
             return this;
         }
 
-        /** Executor for write notifications and diagnostic events (never shut down by the server). */
+        /**
+         * Executor for write notifications and diagnostic events (never shut down by the server).
+         *
+         * @param executor the executor
+         * @return this builder
+         */
         public Builder callbackExecutor(Executor executor) {
             nodeOptions.add("callbackExecutor");
             this.callbackExecutor = Objects.requireNonNull(executor, "executor");
             return this;
         }
 
-        /** Scheduler for segment, notification and lifetime timers (never shut down by the server). */
+        /**
+         * Scheduler for segment, notification and lifetime timers (never shut down by the server).
+         *
+         * @param scheduler the scheduler
+         * @return this builder
+         */
         public Builder scheduler(ScheduledExecutorService scheduler) {
             nodeOptions.add("scheduler");
             this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
             return this;
         }
 
-        /** Factory of the receive thread, the request workers and the library-owned threads. */
+        /**
+         * Factory of the receive thread, the request workers and the library-owned threads.
+         *
+         * @param factory the factory
+         * @return this builder
+         */
         public Builder threadFactory(ThreadFactory factory) {
             nodeOptions.add("threadFactory");
             this.threadFactory = Objects.requireNonNull(factory, "factory");
             return this;
         }
 
-        /** Receiver of diagnostic events. Default: {@link System.Logger} {@code com.monindo.protocol.bacnet}. */
+        /**
+         * Receiver of diagnostic events. Default: {@link System.Logger} {@code com.monindo.protocol.bacnet}.
+         *
+         * @param listener the listener
+         * @return this builder
+         */
         public Builder diagnosticListener(DiagnosticListener listener) {
             this.diagnosticListener = Objects.requireNonNull(listener, "listener");
             return this;
         }
 
         /**
+         * Whether to log a report of each protocol anomaly: a frame that the server drops as malformed, or an answer
+         * that does not belong to its exchange. Each report is one line on the {@link System.Logger}
+         * {@code com.monindo.protocol.bacnet.anomaly}, at level WARNING: a sentence that asks you to open an issue,
+         * then the report as JSON. The report holds the frame without its passwords, keys and texts, and with other
+         * addresses in place of the real ones. The server sends nothing anywhere. A report is logged once for the same
+         * anomaly of the same vendor, then at most once an hour; at most ten reports are logged in a minute. With
+         * {@link #node(BACnetNode)}, set it on the node instead. Default: {@code false}.
+         *
+         * @param enabled {@code true} to log the reports
+         * @return this builder
+         */
+        public Builder anomalyReports(boolean enabled) {
+            nodeOptions.add("anomalyReports");
+            this.anomalyReports = enabled;
+            return this;
+        }
+
+        /**
          * Builds the server (not started).
          *
+         * @return the server
          * @throws IllegalStateException if the device, the vendor or the bind address was not chosen
          */
         public BACnetServer build() {
@@ -910,7 +1316,7 @@ public interface BACnetServer extends AutoCloseable {
                             lifeSafetyHandler, writeGroupListener, acceptNonStandardWriteGroup, youAreListener,
                             whoAmIListener, auditNotificationHandler,
                             auditLogQueryHandler, authRequestHandler), Optional.ofNullable(stateStore),
-                    reexecuteSegmentedReads);
+                    reexecuteSegmentedReads, anomalyReports);
             return new DefaultBACnetServer(config, deviceControlPassword);
         }
 

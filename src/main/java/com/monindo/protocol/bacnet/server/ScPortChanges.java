@@ -33,6 +33,12 @@ public record ScPortChanges(ReinitializedState trigger, URI primaryHub, Optional
                             boolean hubFunctionEnable, Optional<String> operationalCertificate,
                             List<String> issuerCertificates) {
 
+    /**
+     * Checks the components, and copies the lists.
+     *
+     * @throws NullPointerException if {@code trigger}, {@code primaryHub}, an {@code Optional} or a list is
+     *                              {@code null}
+     */
     public ScPortChanges {
         Objects.requireNonNull(trigger, "trigger");
         Objects.requireNonNull(primaryHub, "primaryHub");

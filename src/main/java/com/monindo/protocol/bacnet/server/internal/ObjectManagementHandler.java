@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.ObjectManagementPolicy;
 import com.monindo.protocol.bacnet.apdu.ObjectManagementCodec;
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.BACnetError;
@@ -51,11 +52,12 @@ final class ObjectManagementHandler extends ServiceHandler {
             values.add(new PropertyValue(v.reference(), v.value(), priority));
         }
         RemoteObjectManagement.Create request = new RemoteObjectManagement.Create(Instant.now(), source, type,
-                req.object(), values);
+                req.object(), values, requester(source));
         String what = "create-object " + (req.object() != null ? req.object() : type.name());
-        if (!permits(config.objectManagementPolicy()::permits, request)) {
+        String refused = refusal(request);
+        if (refused != null) {
             stats.objectManagementDenied.increment();
-            diagnostics.emit(Kind.OBJECT_MANAGEMENT_DENIED, source, what);
+            diagnostics.emit(Kind.OBJECT_MANAGEMENT_DENIED, source, what + ": " + refused);
             return Answer.of(new Apdu.Error(invokeId, service,
                     ObjectManagementCodec.encodeCreateObjectError(SERVICE_REQUEST_DENIED, 0)));
         }
@@ -80,6 +82,13 @@ final class ObjectManagementHandler extends ServiceHandler {
         return created(invokeId, request, values, what, created);
     }
 
+    /** Why the object-management policy refuses {@code request}, or {@code null}. */
+    private String refusal(RemoteObjectManagement request) {
+        ObjectManagementPolicy policy = config.objectManagementPolicy();
+        return refusal(policy::permits, request, "object-management policy",
+                policy == ObjectManagementPolicy.denyAll(), request.peer(), request.requester() != null);
+    }
+
     private static Answer createError(int invokeId, BACnetError error, long element) {
         return Answer.of(new Apdu.Error(invokeId, ServiceChoice.CREATE_OBJECT,
                 ObjectManagementCodec.encodeCreateObjectError(error, element)));
@@ -93,7 +102,7 @@ final class ObjectManagementHandler extends ServiceHandler {
         Consumer<RemoteObjectManagement> listener = config.objectManagementListener();
         if (listener != null) {
             RemoteObjectManagement.Create done = new RemoteObjectManagement.Create(request.time(), source,
-                    request.type(), created, values);
+                    request.type(), created, values, request.requester());
             callback(() -> listener.accept(done));
         }
         return new Answer(null, ObjectManagementCodec.encodeCreateObjectAck(created), null);
@@ -110,11 +119,13 @@ final class ObjectManagementHandler extends ServiceHandler {
             return error(invokeId, service, new BACnetError(ErrorClass.OBJECT,
                     ErrorCode.OBJECT_DELETION_NOT_PERMITTED));
         }
-        RemoteObjectManagement.Delete request = new RemoteObjectManagement.Delete(Instant.now(), source, object);
+        RemoteObjectManagement.Delete request = new RemoteObjectManagement.Delete(Instant.now(), source, object,
+                requester(source));
         String what = "delete-object " + object;
-        if (!permits(config.objectManagementPolicy()::permits, request)) {
+        String refused = refusal(request);
+        if (refused != null) {
             stats.objectManagementDenied.increment();
-            diagnostics.emit(Kind.OBJECT_MANAGEMENT_DENIED, source, what);
+            diagnostics.emit(Kind.OBJECT_MANAGEMENT_DENIED, source, what + ": " + refused);
             return error(invokeId, service, SERVICE_REQUEST_DENIED);
         }
         BACnetError unknown = new BACnetError(ErrorClass.OBJECT, ErrorCode.UNKNOWN_OBJECT);

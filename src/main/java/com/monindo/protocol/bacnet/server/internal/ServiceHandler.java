@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.apdu.ErrorCodec;
 import com.monindo.protocol.bacnet.BACnetError;
 import com.monindo.protocol.bacnet.ErrorClass;
@@ -37,8 +38,10 @@ abstract class ServiceHandler {
     private final Executor callbackExecutor;
     /** {@code null} without a state store: changes are then applied directly. */
     protected final StatePersistence persistence;
+    private final com.monindo.protocol.bacnet.node.internal.DefaultBACnetNode node;
 
     ServiceHandler(ServerContext context) {
+        this.node = context.node();
         this.config = context.config();
         this.limits = context.config().limits();
         this.decodeLimits = context.decodeLimits();
@@ -47,6 +50,16 @@ abstract class ServiceHandler {
         this.diagnostics = context.diagnostics();
         this.callbackExecutor = context.callbackExecutor();
         this.persistence = context.persistence();
+    }
+
+    /** The IP endpoint that sent a request from {@code peer}, for the address policies, or {@code null}. */
+    java.net.InetSocketAddress requester(BACnetAddress peer) {
+        return node.requesterAddress(peer);
+    }
+
+    /** Whether the server is a virtual device: its announcements go to the whole internetwork. */
+    boolean globalAnnouncements() {
+        return node.isVirtual();
     }
 
     /** Runs application code on the callback executor, isolating its failures. */
@@ -64,14 +77,37 @@ abstract class ServiceHandler {
         }
     }
 
-    /** Runs a policy on a request worker; an exception is a refusal. */
-    <T> boolean permits(Predicate<T> policy, T request) {
+    /**
+     * Runs a policy on a request worker; an exception is a refusal. {@code null} when the policy permits the request,
+     * else why it refused: the detail of the refusal event.
+     *
+     * @param name         the policy, as the detail names it, such as "write policy"
+     * @param byDefault    whether the policy is {@code denyAll()}, the server's default
+     * @param peer         the peer that sent the request
+     * @param hasRequester whether the request has a requester address; {@code true} for a policy that has no
+     *                     {@code fromAddresses(..)}
+     */
+    <T> String refusal(Predicate<T> policy, T request, String name, boolean byDefault, BACnetAddress peer,
+                       boolean hasRequester) {
+        boolean permitted;
         try {
-            return policy.test(request);
+            permitted = policy.test(request);
         } catch (RuntimeException e) {
             stats.listenerFailures.increment();
-            return false;
+            return "the " + name + " threw " + e.getClass().getSimpleName();
         }
+        if (permitted) {
+            return null;
+        }
+        if (byDefault) {
+            return "refused by denyAll(), the default " + name;
+        }
+        if (!hasRequester) {
+            return "refused by the " + name + "; the requester is unknown ("
+                    + (peer.isRemote() ? "routed from network " + peer.network() : "not an IP peer")
+                    + "), and fromAddresses(..) refuses an unknown requester";
+        }
+        return "refused by the " + name;
     }
 
     /** Error PDU echoing the request's invoke id and service choice. */

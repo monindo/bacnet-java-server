@@ -22,26 +22,52 @@ import java.util.Set;
 @FunctionalInterface
 public interface DeviceControlPolicy {
 
-    /** {@code true} when the request may be executed. */
+    /**
+     * {@code true} when the request may be executed.
+     *
+     * @param request the request, as received
+     * @return {@code true} if the server can execute it
+     */
     boolean permits(RemoteDeviceControl request);
 
-    /** Refuses every request (the server default). */
+    /**
+     * Refuses every request (the server default).
+     *
+     * @return the policy
+     */
     static DeviceControlPolicy denyAll() {
-        return r -> false;
+        return DenyAll.DEVICE_CONTROL;
     }
 
-    /** Permits every request (subject to the password, when one is configured). An explicit choice. */
+    /**
+     * Permits every request (subject to the password, when one is configured). An explicit choice.
+     *
+     * @return the policy
+     */
     static DeviceControlPolicy allowAll() {
         return r -> true;
     }
 
-    /** Permits requests whose source IP address is one of {@code addresses} (any port, local or routed). */
+    /**
+     * Permits requests whose requester IP address is one of {@code addresses}, on any port. The requester is a peer on
+     * the local BACnet/IP network, or, for a device behind its own gateway, the original BACnet/IP sender on the
+     * gateway's network. Every other routed request is refused: the IP address of a router says nothing about the
+     * sender behind it.
+     *
+     * @param addresses the IP addresses of the requesters to permit
+     * @return the policy
+     */
     static DeviceControlPolicy fromAddresses(Collection<InetAddress> addresses) {
         Set<InetAddress> allowed = Set.copyOf(addresses);
-        return r -> r.peer().socketAddress() != null && allowed.contains(r.peer().socketAddress().getAddress());
+        return r -> r.requester() != null && allowed.contains(r.requester().getAddress());
     }
 
-    /** Permits a request only when both policies permit it. */
+    /**
+     * Permits a request only when both policies permit it.
+     *
+     * @param other the other policy
+     * @return a policy that permits only what both policies permit
+     */
     default DeviceControlPolicy and(DeviceControlPolicy other) {
         Objects.requireNonNull(other, "other");
         return r -> permits(r) && other.permits(r);

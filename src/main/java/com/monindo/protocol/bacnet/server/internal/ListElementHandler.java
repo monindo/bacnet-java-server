@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.ListElementPolicy;
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.BACnetError;
 import com.monindo.protocol.bacnet.BACnetProtocolException;
@@ -50,9 +51,12 @@ final class ListElementHandler extends ServiceHandler {
         RemoteListChange change = new RemoteListChange(Instant.now(), source, object, property, req.listOfElements(),
                 removal);
         String what = object + " " + property.property().name() + (removal ? " remove" : " add");
-        if (!permits(config.handlers().listElements()::permits, change)) {
+        ListElementPolicy policy = config.handlers().listElements();
+        String refused = refusal(policy::permits, change, "list-element policy", policy == ListElementPolicy.denyAll(),
+                source, true);
+        if (refused != null) {
             stats.writesDenied.increment();
-            diagnostics.emit(Kind.WRITE_DENIED, source, what);
+            diagnostics.emit(Kind.WRITE_DENIED, source, what + ": " + refused);
             return failed(c, new BACnetError(ErrorClass.SECURITY, ErrorCode.WRITE_ACCESS_DENIED), 0);
         }
         if (persistence != null && !database.isNetworkPort(object)) {
@@ -141,7 +145,7 @@ final class ListElementHandler extends ServiceHandler {
         Consumer<RemoteWrite> listener = config.writeListener();
         if (listener != null) {
             RemoteWrite done = new RemoteWrite(change.time(), change.peer(), change.object(), change.property(),
-                    written, null);
+                    written, null, requester(change.peer()));
             callback(() -> listener.accept(done));
         }
         return Answer.of(new Apdu.SimpleAck(c.invokeId(), c.serviceChoice()));

@@ -15,6 +15,11 @@ import java.util.Objects;
  */
 public record RemoteRequest<T>(Instant time, BACnetAddress peer, boolean confirmed, T request) {
 
+    /**
+     * Checks the components.
+     *
+     * @throws NullPointerException if {@code time}, {@code peer} or {@code request} is {@code null}
+     */
     public RemoteRequest {
         Objects.requireNonNull(time, "time");
         Objects.requireNonNull(peer, "peer");

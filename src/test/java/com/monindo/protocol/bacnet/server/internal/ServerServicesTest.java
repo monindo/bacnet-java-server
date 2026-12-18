@@ -60,6 +60,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -233,10 +234,12 @@ class ServerServicesTest {
                 await(p.client.writeGroup(ServerLoopbackTest.DEVICE, group));
                 assertThat(seen.poll(3, TimeUnit.SECONDS)).isEqualTo(group);
                 assertThat(seen).isEmpty();
-                assertThat(p.events).filteredOn(e -> e.kind() == DiagnosticEvent.Kind.NON_STANDARD_ENCODING)
-                        .hasSize(accept ? 2 : 0);
-                assertThat(p.events).filteredOn(e -> e.kind() == DiagnosticEvent.Kind.MALFORMED_DATAGRAM
-                        && e.detail().contains("acceptNonStandardWriteGroup")).hasSize(accept ? 0 : 2);
+                Predicate<DiagnosticEvent> nonStandard = e -> e.kind() == DiagnosticEvent.Kind.NON_STANDARD_ENCODING;
+                Predicate<DiagnosticEvent> refused = e -> e.kind() == DiagnosticEvent.Kind.MALFORMED_DATAGRAM
+                        && e.detail().contains("acceptNonStandardWriteGroup");
+                // wait for the two expected events; the events keep their order, so an unexpected one came before them
+                assertThat(p.awaitEvents(accept ? nonStandard : refused, 2)).hasSize(2);
+                assertThat(p.events).filteredOn(accept ? refused : nonStandard).isEmpty();
             }
         }
     }

@@ -2,6 +2,7 @@ package com.monindo.protocol.bacnet.server.docs;
 
 import com.monindo.protocol.bacnet.docs.DocChecks;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -37,8 +38,33 @@ class DocsConsistencyTest {
     }
 
     @Test
+    void changelogIsCurrent() throws IOException {
+        DocChecks.changelogIsCurrent();
+    }
+
+    @Test
     void securityStatusesAgreeAcrossDocuments() throws IOException {
         DocChecks.securityStatusesAgreeAcrossDocuments();
+    }
+
+    @Test
+    void javadocSnippetsAreTested() throws IOException {
+        DocChecks.javadocSnippetsAreTested();
+    }
+
+    @Test
+    void javadocCoversTheExportedPackages() throws IOException {
+        DocChecks.javadocCoversTheExportedPackages();
+    }
+
+    @Test
+    void javadocStaysPublic() throws IOException {
+        DocChecks.javadocStaysPublic();
+    }
+
+    @Test
+    void javadocLinkToCommonIsCurrent() throws IOException, URISyntaxException {
+        DocChecks.javadocLinkToCommonIsCurrent();
     }
 
     @Test

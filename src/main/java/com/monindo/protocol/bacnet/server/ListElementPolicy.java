@@ -9,15 +9,28 @@ package com.monindo.protocol.bacnet.server;
 @FunctionalInterface
 public interface ListElementPolicy {
 
-    /** {@code true} when the change may be executed. */
+    /**
+     * {@code true} when the change may be executed.
+     *
+     * @param change the change, as received
+     * @return {@code true} if the server can execute it
+     */
     boolean permits(RemoteListChange change);
 
-    /** Refuses every change (the server default). */
+    /**
+     * Refuses every change (the server default).
+     *
+     * @return the policy
+     */
     static ListElementPolicy denyAll() {
-        return c -> false;
+        return DenyAll.LIST_ELEMENTS;
     }
 
-    /** Permits every change to a writable list property. An explicit choice: anyone may change the lists. */
+    /**
+     * Permits every change to a writable list property. An explicit choice: anyone may change the lists.
+     *
+     * @return the policy
+     */
     static ListElementPolicy allowAll() {
         return c -> true;
     }

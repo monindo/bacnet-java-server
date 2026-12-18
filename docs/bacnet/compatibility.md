@@ -1,7 +1,7 @@
 # Compatibility
 
 The third-party BACnet clients that were tested against bacnet-java-server, and the result of a run of standard
-test cases. The tests ran from 2026-12-05 to 2026-12-14 on the development code of that date. Version 0.1.0 was
+test cases. The tests ran from 2026-12-05 to 2026-12-17 on the development code of that date. Version 0.1.0 was
 released on 2026-12-15.
 
 ## Test conditions
@@ -55,10 +55,32 @@ management, other services, BACnet/IP and network messages. 145 pass. The other 
 |---|---|
 | A change of Present_Value is notified | The COV notification of a write goes out before the answer to that write. The standard permits both orders. |
 | DeviceCommunicationControl disables the device | The server has a password, and the test case sends none. |
-| What-Is-Network-Number | The server is not a router and its network number is not configured, so it does not answer. The standard requires this. |
+| What-Is-Network-Number | In this test, the node of the server has no configured network number and is not a gateway, so it does not answer. The standard requires this. |
 
 On 2026-12-13, the BACnet/SC hub function of the server passed the 38 hub test cases of the same tool: connection
 rules, certificate checks, TLS version, heartbeat and disconnect.
+
+## Virtual devices behind a gateway, 2026-12-17
+
+One gateway node (Device 4100 on network 100) routes to a virtual network (2001) with three virtual devices, 5001 to
+5003. A write policy allows writes on 5001; 5002 and 5003 keep the default. Each client ran twice: on network 100,
+and on network 300, behind a bacnet-stack router.
+
+| Client | Discovery | Read | Write, allowed by the policy | Write, default | COV |
+|---|---|---|---|---|---|
+| bacnet-stack 1.8.0-rc4, command-line tools | Yes | Yes | Yes | Yes (refused) | Yes, confirmed and unconfirmed (7) |
+| BACpypes3 0.1.1 (1) | Yes | Yes | Yes | Yes (refused) | Yes, confirmed |
+| BACnet4J 7.0.0-SNAPSHOT (1) | Yes | Yes | Yes | Yes (refused) | Yes, confirmed (8) |
+
+The same suite of test cases as above, adapted to virtual devices, passed on network 100 (22 test cases) and behind
+the router (the 12 that can pass a router).
+
+7. The tools take the routing options (`--dnet`, `--dadr`, `--mac`) before the other arguments. `bacscov` finds the
+   device with a Who-Is.
+8. On network 100, BACnet4J reached the virtual devices only while the bacnet-stack router was stopped. That router
+   also announces network 2001 on network 100, so BACnet4J sends its requests to the router. The router sends them
+   back onto network 100, and the gateway discards a message that comes back to its own network. Behind the router,
+   BACnet4J passed.
 
 ## Legend
 

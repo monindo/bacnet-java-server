@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The library's client and the library's server on 127.0.0.1, for the tests of the services added after
@@ -99,6 +100,20 @@ final class LoopbackPair implements AutoCloseable {
             Thread.sleep(20);
         }
         throw new AssertionError("no diagnostic event " + kind);
+    }
+
+    /**
+     * Waits until the server emitted at least {@code count} events that match, at most 3 s, and returns the events that
+     * match. The events come on the callback executor, after the request that caused them can already be answered.
+     */
+    List<DiagnosticEvent> awaitEvents(Predicate<DiagnosticEvent> match, int count) throws InterruptedException {
+        for (int i = 0; i < 150; i++) {
+            if (events.stream().filter(match).count() >= count) {
+                break;
+            }
+            Thread.sleep(20);
+        }
+        return events.stream().filter(match).toList();
     }
 
     /** Max-APDU-accepted code 5: 1476 octets. */

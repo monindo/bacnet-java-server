@@ -23,6 +23,7 @@ import com.monindo.protocol.bacnet.apdu.ApduCodec;
 import com.monindo.protocol.bacnet.apdu.Password;
 import com.monindo.protocol.bacnet.apdu.ServiceChoice;
 import com.monindo.protocol.bacnet.support.Diagnostics;
+import com.monindo.protocol.bacnet.support.FrameRedaction;
 import com.monindo.protocol.bacnet.support.RateLimiter;
 import com.monindo.protocol.bacnet.support.SerialLane;
 import com.monindo.protocol.bacnet.codec.DecodeException;
@@ -138,7 +139,12 @@ public final class DefaultBACnetServer implements BACnetServer {
         this.listeners = new SerialLane(callbackExecutor);
         this.diagnostics = new Diagnostics(config.diagnosticListener(), callbackExecutor, stats.eventsSuppressed::increment,
                 stats.listenerFailures::increment, limits.maxDiagnosticEventsPerSecond());
+        diagnostics.reporter(node::reported);
+        if (node.anomalyReports() != null) {
+            node.anomalyReports().library("bacnet-server", DefaultBACnetServer.class);
+        }
         this.database = new ObjectDatabase(config, () -> LocalDateTime.now(zone));
+        database.addPorts(routingPorts(node, config));
         this.outbox = new Outbox(this::link, stats, diagnostics, new RateLimiter(limits.maxErrorRepliesPerSecond()));
         this.segments = new SegmentSender(limits.maxSegmentedResponses(), limits.maxSegmentedResponsesPerPeer(),
                 limits.proposedWindowSize(), config.retries(), config.segmentTimeout(), scheduler, outbox::send,
@@ -152,10 +158,14 @@ public final class DefaultBACnetServer implements BACnetServer {
         this.responses = new ResponseCache(limits.duplicateCacheSize(), window);
         this.answerWindowNanos = window;
         var store = config.stateStore().orElse(null);
+        if (store != null && node.isVirtual()) {
+            throw new IllegalStateException("stateStore(..) is not available on a virtual device: its thread would "
+                    + "break the thread budget of the virtual network");
+        }
         this.persistence = store == null ? null : new StatePersistence(store, database,
                 stats, diagnostics, limits.stateCommitTimeout().toNanos(), this::sendLate);
         ServerContext context = new ServerContext(config, decodeLimits, database, stats, diagnostics,
-                listeners, persistence);
+                listeners, persistence, node);
         this.devices = new DeviceManagementHandler(context, node, () -> state != State.CLOSED, deviceControlPassword);
         this.cov = new CovHandler(context, node, this::link, outbox, devices::communication, tsmEvents);
         this.discovery = new DiscoveryHandler(context, outbox, devices::communication,
@@ -220,6 +230,36 @@ public final class DefaultBACnetServer implements BACnetServer {
     }
 
     /** A node for this server alone, from the server's own options. */
+    /**
+     * The read-only Network Port objects of a gateway (its BACnet/IP port, when the SC port object does not stand
+     * for it, and its virtual-network port) or of a virtual device (its virtual-network port). None otherwise.
+     */
+    private static List<RoutingPortObject> routingPorts(DefaultBACnetNode node, ServerConfig config) {
+        List<RoutingPortObject> ports = new java.util.ArrayList<>();
+        int next = config.networkPort() == null ? 1 : config.networkPort().instance() + 1;
+        if (node.isRouter()) {
+            if (node.onIpv4()) {
+                ports.add(new RoutingPortObject(next++, "BACnet/IP port",
+                        RoutingPortObject.PROTOCOL_LEVEL_BACNET_APPLICATION,
+                        () -> node.networkNumber().map(n -> n.number()).orElse(0),
+                        () -> node.ipv4Port().map(a -> {
+                            byte[] ip = a.address();
+                            return new byte[] {ip[0], ip[1], ip[2], ip[3], (byte) (a.udpPort() >> 8),
+                                (byte) a.udpPort()};
+                        }).orElse(new byte[6]), node::ipv4Port, node::learnedRoutes));
+            }
+            int vnet = node.routedNetwork();
+            ports.add(new RoutingPortObject(next, "virtual network " + vnet,
+                    RoutingPortObject.PROTOCOL_LEVEL_PROTOCOL, () -> vnet, DefaultBACnetNode::routerMac, null,
+                    List::of));
+        } else if (node.isVirtual()) {
+            int vnet = node.virtualNetworkNumber();
+            ports.add(new RoutingPortObject(next, "virtual network " + vnet,
+                    RoutingPortObject.PROTOCOL_LEVEL_BACNET_APPLICATION, () -> vnet, node::virtualMac, null, null));
+        }
+        return ports;
+    }
+
     private static DefaultBACnetNode privateNode(ServerConfig c) {
         ServerLimits l = c.limits();
         DeviceIdentity identity = new DeviceIdentity(c.deviceInstance(), c.deviceName(), c.vendorId(), c.vendorName(),
@@ -228,7 +268,7 @@ public final class DefaultBACnetServer implements BACnetServer {
                 c.broadcastAddress(), c.broadcastPort(), c.secureConnect(), identity,
                 c.apduTimeout(), c.retries(), c.segmentTimeout(), tsmLimits(l), l.maxErrorRepliesPerSecond(),
                 l.maxIAmPerSecond(), l.maxDiagnosticEventsPerSecond(), c.callbackExecutor(), c.scheduler(),
-                c.threadFactory(), c.diagnosticListener(), "bacnet-server-"));
+                c.threadFactory(), c.diagnosticListener(), "bacnet-server-", c.anomalyReports()));
     }
 
     /**
@@ -261,7 +301,13 @@ public final class DefaultBACnetServer implements BACnetServer {
             if (config.networkPort() != null) {
                 database.networkPort().attach(sc.portSources());
             }
-            if (!requests.start(threadFactory) || persistence != null && !persistence.start(threadFactory)) {
+            boolean workers = true;
+            if (node.sharedRequestExecutor() != null) {
+                requests.startShared(node.sharedRequestExecutor()); // a virtual device: the network's request threads
+            } else {
+                workers = requests.start(threadFactory);
+            }
+            if (!workers || persistence != null && !persistence.start(threadFactory)) {
                 requests.stop();
                 node.detach(role);
                 if (ownsNode) {
@@ -569,6 +615,11 @@ public final class DefaultBACnetServer implements BACnetServer {
         }
 
         @Override
+        public boolean filtersPeers() {
+            return config.peerFilter() != null;
+        }
+
+        @Override
         public void confirmedRequest(BACnetAddress source, Apdu.ConfirmedRequest request) {
             onConfirmedRequest(source, request);
         }
@@ -779,9 +830,11 @@ public final class DefaultBACnetServer implements BACnetServer {
         try {
             answer = dispatch(source, c);
         } catch (DecodeException e) {
-            // an undecodable confirmed request is always answered.
-            diagnostics.emit(Kind.MALFORMED_DATAGRAM, source, ServiceChoice.confirmedName(c.serviceChoice()) + ": "
-                    + e.getMessage());
+            // an undecodable confirmed request is always answered. Its parameters are reported before they are
+            // overwritten below.
+            String detail = ServiceChoice.confirmedName(c.serviceChoice()) + ": " + e.getMessage();
+            diagnostics.emit(Kind.MALFORMED_DATAGRAM, source, node.reportedParameters(Kind.MALFORMED_DATAGRAM, source,
+                    detail, FrameRedaction.ServicePdu.CONFIRMED_REQUEST, c.serviceChoice(), c.parameters()));
             answer = Answer.of(new Apdu.Reject(c.invokeId(), (int) e.rejectReason().value()));
         } catch (EncodeException e) {
             answer = Answer.of(abort(c, c.segmentedResponseAccepted() ? AbortReason.BUFFER_OVERFLOW

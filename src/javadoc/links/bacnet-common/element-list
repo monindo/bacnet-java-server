@@ -1,0 +1,8 @@
+module:com.monindo.protocol.bacnet.common
+com.monindo.protocol.bacnet
+com.monindo.protocol.bacnet.diagnostics
+com.monindo.protocol.bacnet.ede
+com.monindo.protocol.bacnet.json
+com.monindo.protocol.bacnet.link
+com.monindo.protocol.bacnet.node
+com.monindo.protocol.bacnet.type

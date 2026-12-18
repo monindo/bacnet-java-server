@@ -12,6 +12,11 @@ import java.util.Set;
  */
 public record StateBatch(List<StoredState> saves, Set<ObjectIdentifier> removes) {
 
+    /**
+     * Copies the lists.
+     *
+     * @throws NullPointerException if a list or an element is {@code null}
+     */
     public StateBatch {
         saves = List.copyOf(saves);
         removes = Set.copyOf(removes);

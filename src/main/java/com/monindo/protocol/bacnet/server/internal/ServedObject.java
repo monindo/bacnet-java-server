@@ -8,7 +8,7 @@ import java.util.List;
 
 /** An object of the database (Device, point, File, Trend Log or Network Port). Accessed under the {@link ObjectDatabase} lock. */
 sealed interface ServedObject permits PointObject, DeviceObject, FileObject, TrendLogObject, NetworkPortObject,
-        ProprietaryObject {
+        RoutingPortObject, ProprietaryObject {
 
     ObjectIdentifier identifier();
 

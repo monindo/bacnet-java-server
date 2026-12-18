@@ -1,0 +1,69 @@
+# Changelog
+
+The changes in each released version of this library, the most recent first. Each version also has a release page on
+GitHub, with how to get the files and how to verify them.
+
+## 0.1.3 - 2026-12-18
+
+- Security: `fromAddresses(..)` of each policy and `peerFilter(..)` now decide on the original requester, not on the
+  router that delivered the request. Before, a policy that named a router accepted every host behind it.
+- Security: if clients reach your server through a BACnet router, `fromAddresses(..)` now refuses them, and a peer
+  filter drops them. To accept them, write the policy as a lambda over the request.
+- `RemoteWrite`, `RemoteDeviceControl`, `RemoteObjectManagement`, `RemoteFileWrite` and `RemoteAlarmAcknowledgement`
+  have a new `requester()` and `optionalRequester()`. The former constructors stay.
+- Their records have a new component `requester`. A record pattern over these records needs the new component.
+- Devices behind a gateway: one `BACnetServer` for each device on a virtual network, with its own Device object,
+  objects and policies. New page `docs/bacnet/publish-devices-behind-a-gateway.md`.
+- The devices share the request threads of their virtual network. The gateway and each device publish read-only
+  Network Port objects with the routing table.
+- Security: each refusal event (`WRITE_DENIED` and the other `*_DENIED` events) now ends with its cause. The client
+  still gets only the standard error.
+- Security: the new event `PEER_REFUSED` tells you that the peer filter dropped a unicast request. It comes once per
+  peer and minute. The client then gets no answer.
+- New builder setting `anomalyReports(boolean)`, off by default. The server logs one line for each frame that it
+  cannot decode, and for each answer that does not belong to its exchange.
+- Each report has a link to the issue form of this repository. The server sends nothing. With `node(..)`, set it on
+  the node: the server builder refuses it.
+- Security: a report holds the frame without passwords, keys, most string contents and IP addresses. A report of an
+  exception in a decoder has no issue link: send it privately.
+- New page `docs/bacnet/report-a-protocol-anomaly.md` and new issue form "Protocol anomaly".
+- The compatibility page has the results with devices behind a gateway: the bacnet-stack tools, BACpypes3 and
+  BACnet4J, on the network of the gateway and behind a router.
+- The API documentation gives the lifecycle, policies, defaults, ranges, failures and threads of each public type. Its
+  examples are tested. It links to the API documentation of bacnet-common.
+- The README shows the dependency from Maven Central, for Maven and Gradle.
+- The build checks the API documentation. A broken link, tag or example fails the build.
+- New file `CHANGELOG.md` with the changes of each version. The README links to it.
+
+## 0.1.2 - 2026-12-16
+
+- No change to the code.
+- First release on Maven Central.
+- Security: each file on Maven Central has a PGP signature, and the jars have a build provenance.
+- The pom has the URL of this repository and the developer.
+- New GitHub workflow `central` (`.github/workflows/central.yml`). It builds and tests each published release.
+
+## 0.1.1 - 2026-12-16
+
+- No change to the code.
+- New page `docs/bacnet/compatibility.md`: the results with third-party clients (bacnet-stack tools, BACnet4J,
+  BACpypes3, PLC4Go), with the standard test cases (145 of 148 pass, 3 are permitted behaviours) and with the BACnet/SC
+  hub cases.
+- `LICENSE` contains only the AGPL-3.0 text, so that GitHub identifies the licence. The copyright line stays in
+  `NOTICE`.
+- The jars that you build contain `LICENSE` and `NOTICE` in `META-INF`.
+- The README has a new structure and links to the other Monindo protocol libraries.
+- The documentation names the repositories (`bacnet-java-common`, `bacnet-java-client`, `bacnet-java-server`). The Maven
+  coordinates do not change.
+
+## 0.1.0 - 2026-12-15
+
+- First public release.
+- A Device object, and analog, binary and multi-state input, output and value objects. You can add proprietary
+  properties and object types.
+- BACnet/IP (IPv4), BACnet/IPv6 and BACnet/SC, with the BACnet/SC hub function and direct connections.
+- Read and write services with a 16-slot priority array, and COV notifications.
+- File objects, trend logs, and event states set by the application or by the out-of-range algorithm.
+- Optional storage, so that changes from clients survive a restart.
+- Security: the server denies writes, device control, object management, file writes and alarm acknowledgements from the
+  network until your application installs a policy for them.

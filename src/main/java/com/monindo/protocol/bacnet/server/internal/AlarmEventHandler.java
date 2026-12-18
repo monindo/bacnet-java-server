@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.AlarmAcknowledgementPolicy;
 import com.monindo.protocol.bacnet.apdu.AlarmEventCodec;
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.EnrollmentFilter;
@@ -59,11 +60,15 @@ final class AlarmEventHandler extends ServiceHandler {
     private Answer acknowledgeAlarm(BACnetAddress source, int invokeId, AlarmEventCodec.AcknowledgeAlarmRequest req) {
         int service = ServiceChoice.ACKNOWLEDGE_ALARM;
         RemoteAlarmAcknowledgement request = new RemoteAlarmAcknowledgement(Instant.now(), source, req.processId(),
-                req.object(), req.stateAcknowledged(), req.timeStamp(), req.source(), req.timeOfAcknowledgment());
+                req.object(), req.stateAcknowledged(), req.timeStamp(), req.source(), req.timeOfAcknowledgment(),
+                requester(source));
         String what = "acknowledge-alarm " + req.object() + " state " + req.stateAcknowledged().value();
-        if (!permits(config.alarmAcknowledgementPolicy()::permits, request)) {
+        AlarmAcknowledgementPolicy policy = config.alarmAcknowledgementPolicy();
+        String refused = refusal(policy::permits, request, "alarm-acknowledgement policy",
+                policy == AlarmAcknowledgementPolicy.denyAll(), source, request.requester() != null);
+        if (refused != null) {
             stats.alarmAcknowledgementsDenied.increment();
-            diagnostics.emit(Kind.ALARM_ACK_DENIED, source, what);
+            diagnostics.emit(Kind.ALARM_ACK_DENIED, source, what + ": " + refused);
             return error(invokeId, service, SERVICE_REQUEST_DENIED);
         }
         boolean acknowledged;
