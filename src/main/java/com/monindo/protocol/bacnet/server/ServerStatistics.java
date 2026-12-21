@@ -12,7 +12,7 @@ package com.monindo.protocol.bacnet.server;
  * @param requestsDropped         confirmed requests dropped by the queue bound or the request rate limit
  * @param duplicateRequests       retransmitted requests answered from the response cache, not executed again
  * @param writesAccepted          writes committed
- * @param writesDenied            writes refused by the write policy
+ * @param writesDenied            writes refused by the write policy or by the {@link WriteHandler}
  * @param iAmSent                 I-Am and I-Have answers sent
  * @param covNotificationsSent    COV notifications sent
  * @param covNotificationsFailed  confirmed COV notifications not acknowledged after the retries
@@ -21,7 +21,8 @@ package com.monindo.protocol.bacnet.server;
  * @param objects                 gauge: objects in the database (the Device object included)
  * @param networkErrors           socket errors
  * @param eventsSuppressed        diagnostic events not delivered because of the per-kind rate limit
- * @param listenerFailures        exceptions thrown by listeners, the write policy or the write listener
+ * @param listenerFailures        exceptions thrown by listeners, the write policy, the write handler or the write
+ *                                listener
  * @param deviceControlAccepted   DeviceCommunicationControl and ReinitializeDevice requests executed
  * @param deviceControlDenied     DeviceCommunicationControl and ReinitializeDevice requests refused (policy, password,
  *                                unsupported state, no handler)

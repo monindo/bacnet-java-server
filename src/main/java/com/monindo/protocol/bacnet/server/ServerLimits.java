@@ -42,6 +42,7 @@ public final class ServerLimits {
     private final int minLogIntervalSeconds;
     private final int maxConcurrentRequests;
     private final Duration stateCommitTimeout;
+    private final Duration maxWriteHandlerTime;
 
     private ServerLimits(Builder b) {
         this.maxObjects = b.maxObjects;
@@ -69,6 +70,7 @@ public final class ServerLimits {
         this.minLogIntervalSeconds = b.minLogIntervalSeconds;
         this.maxConcurrentRequests = b.maxConcurrentRequests;
         this.stateCommitTimeout = b.stateCommitTimeout;
+        this.maxWriteHandlerTime = b.maxWriteHandlerTime;
     }
 
     /**
@@ -330,6 +332,17 @@ public final class ServerLimits {
         return stateCommitTimeout;
     }
 
+    /**
+     * The longest time that a request worker waits for the {@link WriteHandler} of one write. When it is over, the
+     * server answers device / operational-problem and never applies that write. Below the usual APDU timeout of 3 s.
+     * Without a write handler, it has no effect.
+     *
+     * @return 100 ms to 60 s; default 2 s
+     */
+    public Duration maxWriteHandlerTime() {
+        return maxWriteHandlerTime;
+    }
+
     /** The builder of {@link ServerLimits}; it starts from the defaults. Each method checks its argument. */
     public static final class Builder {
         private int maxObjects = 10_000;
@@ -357,6 +370,7 @@ public final class ServerLimits {
         private int minLogIntervalSeconds = 1;
         private int maxConcurrentRequests = 4;
         private Duration stateCommitTimeout = Duration.ofSeconds(2);
+        private Duration maxWriteHandlerTime = Duration.ofSeconds(2);
 
         private Builder() {
         }
@@ -687,6 +701,22 @@ public final class ServerLimits {
                 throw new IllegalArgumentException("state commit timeout must be between 100 ms and 60 s");
             }
             this.stateCommitTimeout = d;
+            return this;
+        }
+
+        /**
+         * Sets the longest wait for the write handler; see {@link ServerLimits#maxWriteHandlerTime()}. Default 2 s.
+         *
+         * @param d 100 ms to 60 s
+         * @return this builder
+         * @throws IllegalArgumentException if {@code d} is out of range
+         */
+        public Builder maxWriteHandlerTime(Duration d) {
+            Objects.requireNonNull(d, "duration");
+            if (d.compareTo(Duration.ofMillis(100)) < 0 || d.compareTo(Duration.ofSeconds(60)) > 0) {
+                throw new IllegalArgumentException("write handler timeout must be between 100 ms and 60 s");
+            }
+            this.maxWriteHandlerTime = d;
             return this;
         }
 

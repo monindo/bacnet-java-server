@@ -77,7 +77,8 @@ import java.util.function.Predicate;
  *   </thead>
  *   <tbody>
  *     <tr><th scope="row">WriteProperty, WritePropertyMultiple</th>
- *         <td>{@link Builder#writePolicy(WritePolicy)}</td></tr>
+ *         <td>{@link Builder#writePolicy(WritePolicy)}, and {@link Builder#writeHandler(WriteHandler)} to carry out
+ *         a write before it is answered</td></tr>
  *     <tr><th scope="row">DeviceCommunicationControl, ReinitializeDevice</th>
  *         <td>{@link Builder#deviceControlPolicy(DeviceControlPolicy)}, and
  *         {@link Builder#reinitializeHandler(Consumer)} to restart</td></tr>
@@ -102,8 +103,9 @@ import java.util.function.Predicate;
  *
  * <h2 id="threads">Threads</h2>
  * One receive thread decodes the datagrams, and puts the confirmed requests in a bounded queue. Request workers
- * ({@link ServerLimits#maxConcurrentRequests()}) execute them, ask the policies and send the answers. The requests
- * that ask a policy run in order for one peer, and never take all workers: a slow policy does not delay the reads. A
+ * ({@link ServerLimits#maxConcurrentRequests()}) execute them, ask the policies and the {@link WriteHandler}, and send
+ * the answers. The requests that ask a policy run in order for one peer, and never take all workers: a slow policy or
+ * write handler does not delay the reads. A
  * scheduler runs the timers of segments and COV subscriptions. The callback executor runs the listeners one at a time,
  * in order, and the diagnostic events one at a time on their own: a slow listener delays the next listener call, not
  * the requests. The server never shuts down an executor that the application gives.
@@ -439,6 +441,7 @@ public interface BACnetServer extends AutoCloseable {
         private Duration segmentTimeout;
         private WritePolicy writePolicy = WritePolicy.denyAll();
         private Consumer<RemoteWrite> writeListener;
+        private WriteHandler writeHandler;
         private Predicate<InetSocketAddress> peerFilter;
         private IAmReply iAmReply = IAmReply.BROADCAST;
         private boolean announceOnStart = true;
@@ -782,6 +785,21 @@ public interface BACnetServer extends AutoCloseable {
          */
         public Builder writePolicy(WritePolicy policy) {
             this.writePolicy = Objects.requireNonNull(policy, "policy");
+            return this;
+        }
+
+        /**
+         * Carries out each permitted write before the server applies and answers it: the server waits for the
+         * handler, up to {@link ServerLimits#maxWriteHandlerTime()}, and answers with an Error when the handler
+         * refuses or fails. Default: none, each permitted write is applied and answered at once. The handler does
+         * not replace the {@link #writePolicy(WritePolicy)}: the server asks it only for the writes that the policy
+         * permits. See {@link WriteHandler}.
+         *
+         * @param handler the handler
+         * @return this builder
+         */
+        public Builder writeHandler(WriteHandler handler) {
+            this.writeHandler = Objects.requireNonNull(handler, "handler");
             return this;
         }
 
@@ -1307,7 +1325,7 @@ public interface BACnetServer extends AutoCloseable {
                     firmwareRevision, applicationSoftwareVersion, description, location, bindAddress, port,
                     ipv6 && node == null ? multicastGroup : broadcastAddress, broadcastPort > 0 ? broadcastPort : (port == 0 ? BACnetAddress.DEFAULT_PORT : port),
                     apduTimeout, retries, segmentTimeout != null ? segmentTimeout : apduTimeout, writePolicy,
-                    writeListener, peerFilter, iAmReply, announceOnStart, limits, callbackExecutor, scheduler,
+                    writeHandler, writeListener, peerFilter, iAmReply, announceOnStart, limits, callbackExecutor, scheduler,
                     threadFactory, diagnosticListener, deviceControlPolicy, reinitializeHandler, timeSyncListener,
                     objectManagementPolicy, objectManagementListener, fileWritePolicy, fileWriteListener,
                     alarmAcknowledgementPolicy, alarmAcknowledgementListener, secure, hub, directAccept,

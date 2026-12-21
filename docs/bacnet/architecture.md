@@ -31,7 +31,8 @@ application ──► BACnetServer (API: objects, local commands, WritePolicy, w
   DeleteObject, AtomicWriteFile, AcknowledgeAlarm) runs in the order received from its peer. Such requests never take
   every worker, so a slow policy does not delay reads. `maxConcurrentRequests(1)` runs every request in arrival order.
 - **Workers**: decode and execute RP, RPM, WP, WPM, SubscribeCOV(Property), DeviceCommunicationControl and
-  ReinitializeDevice. Writes: `WritePolicy` first, then `ObjectDatabase.write` (property, priority, datatype
+  ReinitializeDevice. Writes: `WritePolicy` first; with a `WriteHandler`, the same checks on a private copy of the
+  object, then the handler, which the worker waits for; then `ObjectDatabase.write` (property, priority, datatype
   and range checks), then the audit event and the write listener on the callback executor. Listeners run one at a time, in order. Device management:
   `DeviceControlPolicy`, then the password, then the SimpleACK; the new communication state, or the reinitialize
   handler (on the callback executor), comes after the ACK. CreateObject, DeleteObject, AtomicWriteFile and

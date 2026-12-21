@@ -1,5 +1,5 @@
 name: Protocol anomaly
-description: "Send an anomaly report that the library wrote to its log."
+description: "Send an anomaly report that the library wrote to its log, or a probe report of a device."
 title: "Protocol anomaly "
 labels: ["protocol-anomaly"]
 body:
@@ -9,8 +9,14 @@ body:
         Use this form for a line that starts with `BACnet anomaly report`. The library writes these lines when you
         set `anomalyReports(true)` on its builder.
 
+        You can also send a probe report. The command `bacnet probe <device> --file probe.json` writes it: the
+        outcome of read-only checks of one device, and the anomaly reports of these checks.
+
         Read the line before you send it. The library removes passwords, keys, texts and IP addresses from it.
         Numbers stay, such as object identifiers and values. If one of them must stay private, do not send the line.
+
+        A probe report holds the vendor, the model and the firmware version of the device. It holds no object names,
+        values or addresses, unless you gave `--include-values`.
 
         A line that says `possible security issue in the library` must not go to a public issue. Send it by e-mail,
         as the security policy of this repository tells.
@@ -18,10 +24,18 @@ body:
     id: report
     attributes:
       label: "Anomaly report"
-      description: "Paste the whole line. Do not change it: the maintainers check it against its hash."
+      description: "Paste the whole line. Do not change it: the maintainers check it against its hash. Leave it empty if you send a probe report only."
       render: text
     validations:
-      required: true
+      required: false
+  - type: textarea
+    id: probe
+    attributes:
+      label: "Probe report"
+      description: "Paste the whole file that `bacnet probe` wrote. Do not change it."
+      render: json
+    validations:
+      required: false
   - type: input
     id: vendor
     attributes:
@@ -47,7 +61,7 @@ body:
     attributes:
       label: "Before you submit"
       options:
-        - label: "I read the line. It holds nothing that must stay private."
+        - label: "I read the line and the probe report. They hold nothing that must stay private."
           required: true
-        - label: "The line does not say \"possible security issue in the library\"."
+        - label: "The line, and each anomaly report in the probe report, do not say \"possible security issue in the library\"."
           required: true

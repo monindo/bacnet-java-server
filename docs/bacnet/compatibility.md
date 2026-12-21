@@ -1,14 +1,15 @@
 # Compatibility
 
 The third-party BACnet clients that were tested against bacnet-java-server, and the result of a run of standard
-test cases. The tests ran from 2026-12-05 to 2026-12-17 on the development code of that date. Version 0.1.0 was
+test cases. The tests ran from 2026-12-05 to 2026-12-20 on the development code of that date. Version 0.1.0 was
 released on 2026-12-15.
 
 ## Test conditions
 
 - Each client runs unmodified, in a container, on an isolated network. The server runs in another container.
 - The clients are software implementations. No physical controller or workstation was tested.
-- For the tests, the server allows writes and device control. By default, it refuses them.
+- For the tests, the server allows writes and device control. By default, it refuses them. The tests of objects
+  loaded from an EDE file keep the default. The tests of the device simulator use its own options only.
 
 ## Basic services, 2026-12-05
 
@@ -81,6 +82,61 @@ the router (the 12 that can pass a router).
    also announces network 2001 on network 100, so BACnet4J sends its requests to the router. The router sends them
    back onto network 100, and the gateway discards a message that comes back to its own network. Behind the router,
    BACnet4J passed.
+
+## Objects loaded from an EDE file, 2026-12-19
+
+A server loads one device of an EDE file set that this project wrote: nine objects, analog, binary and multi-state.
+A gateway loads the two devices of the same set as virtual devices. The set also has two rows that the server cannot
+keep, a Schedule and a multi-state value without state texts: the import skips and reports them. No write policy is
+installed. Each client reads the objects at their addresses and compares each answer with the set: names,
+descriptions, units, ranges, relinquish defaults and state texts.
+
+| Client | One device | Behind the gateway | Skipped rows are unknown objects | Write (refused) |
+|---|---|---|---|---|
+| bacnet-stack 1.8.0-rc4, command-line tools | Yes (9) | Yes (9) | Yes | Yes |
+| BACpypes3 0.1.1 (1) | Yes | Yes | Yes | Yes |
+| BACnet4J 7.0.0-SNAPSHOT (1) | Yes | Yes | Yes | Yes |
+
+The same suite of test cases as above, adapted to a server loaded from an EDE file, passed on the server (7 test
+cases) and on the gateway (8).
+
+Copy of a third-party device: the `EdeCollector` of bacnet-java-client reads a bacnet-stack server (72 objects) and a
+BACpypes3 server (12 objects) into EDE file sets. The server loads each set as a new device, with another instance
+and name. Each client then reads the source and the copy, and compares them property by property for each object
+that the server loaded: name, description, units, ranges, priority array, relinquish default and state texts.
+
+| Client | Copy of the bacnet-stack server (9 objects) | Copy of the BACpypes3 server (7 objects) |
+|---|---|---|
+| bacnet-stack 1.8.0-rc4, command-line tools | Yes (10) | Yes (11) |
+| BACpypes3 0.1.1 (1) | Yes (10) | Yes (11) |
+| BACnet4J 7.0.0-SNAPSHOT (1) | Yes (10) | Yes (11) |
+
+9. These tools show each octet of a text that is not printable ASCII as `.`. The server sends the correct text.
+10. Each object of the source has an empty Description, and the copy has none: an EDE file cannot tell them apart.
+    The other object types of the source, for example Trend Log and Schedule, are not in the copy: an EDE file does
+    not carry their content.
+11. The three multi-state objects of the source have no State_Text, so the file does not give their number of
+    states. The server does not load them, and reports them.
+
+## Device simulator, 2026-12-20
+
+The [device simulator](simulator-options.md) runs in a container, as a user runs it, with the EDE file set of the
+section above. One simulator publishes device 6001. Another publishes both devices of the set behind a gateway
+(Device 4301, virtual network 2102). Both permit writes from the address of the bacnet-stack tools only
+(`--allow-write`). Each client reads the objects and compares each answer with the set, as above.
+
+| Client | One device | Behind the gateway | Write |
+|---|---|---|---|
+| bacnet-stack 1.8.0-rc4, command-line tools | Yes (9) | Yes (9) | Yes: accepted from the allowed address, read back, then relinquished |
+| BACpypes3 0.1.1 (1) | Yes | Yes | Yes (refused) |
+| BACnet4J 7.0.0-SNAPSHOT (1) | Yes | Yes | Yes (refused) |
+
+The test cases of objects loaded from an EDE file passed on the simulator (7 test cases) and on its gateway (8). The
+test cases of virtual devices passed on its gateway (20 of 22), with two exceptions by design (12):
+
+12. The simulator has one write list for all its devices, so the test case that permits writes on one virtual device
+    only does not apply. The simulator refuses DeviceCommunicationControl on every device, so the test case of
+    device control gets an error.
 
 ## Legend
 

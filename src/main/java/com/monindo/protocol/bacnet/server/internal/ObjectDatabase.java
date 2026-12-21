@@ -483,6 +483,26 @@ final class ObjectDatabase {
     }
 
     /**
+     * Checks one network write on a private copy of its object; nothing changes. {@code true} when the write would be
+     * accepted; {@code false} when the object has no private copy (the Device object and the Network Port objects), so
+     * the write cannot be checked in advance.
+     *
+     * @throws PropertyException with the error that the write would get
+     */
+    boolean trial(ObjectIdentifier id, PropertyReference ref, BACnetValue value, long priority)
+            throws PropertyException {
+        synchronized (lock) {
+            ServedObject live = find(id);
+            ServedObject copy = live.copy();
+            if (copy == live) {
+                return false;
+            }
+            apply(copy, ref, value, priority, clock.get());
+            return true;
+        }
+    }
+
+    /**
      * Checks and applies one network write to {@code so}, a served object or the private copy of one. Lock held.
      * Returns what is left to do after the lock is released (the Network Port only), or {@code null}.
      */

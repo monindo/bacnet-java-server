@@ -1,6 +1,8 @@
 # bacnet-java-server
 
-[![Maven Central](https://img.shields.io/maven-central/v/com.monindo.protocol/bacnet-server?label=Maven%20Central)](https://central.sonatype.com/artifact/com.monindo.protocol/bacnet-server)
+[![Maven](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.monindo.com%2Fcom%2Fmonindo%2Fprotocol%2Fbacnet-server%2Fmaven-metadata.xml&label=maven.monindo.com)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/maven-metadata.xml)
+[![Javadoc](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.monindo.com%2Fcom%2Fmonindo%2Fprotocol%2Fbacnet-server%2Fmaven-metadata.xml&label=Javadoc&color=blue)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.1.4/javadoc/index.html)
+[![SBOM](https://img.shields.io/badge/SBOM-CycloneDX-blue)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.1.4/bacnet-server-0.1.4-cyclonedx.json)
 [![Licence](https://img.shields.io/github/license/monindo/bacnet-java-server)](LICENSE)
 [![Java 21](https://img.shields.io/badge/Java-21%2B-orange)](https://openjdk.org/projects/jdk/21/)
 
@@ -28,6 +30,8 @@ behaviour that the standard permits. See the [compatibility matrix](docs/bacnet/
   [keep the changes of clients across restarts](docs/bacnet/persist-state.md).
 - One application can [publish many devices behind one gateway](docs/bacnet/publish-devices-behind-a-gateway.md):
   each device has its own Device object and policies. 1000 devices share a fixed set of threads.
+- A device simulator, with no code to write: it publishes one device, or a whole site behind a gateway, from an EDE
+  file set. See [Simulate a device from its EDE file](docs/bacnet/simulate-a-device-from-its-ede-file.md).
 
 ## Good to know
 
@@ -42,20 +46,38 @@ behaviour that the standard permits. See the [compatibility matrix](docs/bacnet/
 
 ## Add the dependency
 
-Maven Central has the library. Add it to the `pom.xml` of your project:
+The library is in the Maven repository of Monindo. Add the repository to the `pom.xml` of your project:
+
+```xml
+<repositories>
+    <repository>
+        <id>monindo</id>
+        <url>https://maven.monindo.com</url>
+    </repository>
+</repositories>
+```
+
+Then add the dependency:
 
 ```xml
 <dependency>
     <groupId>com.monindo.protocol</groupId>
     <artifactId>bacnet-server</artifactId>
-    <version>0.1.3</version>
+    <version>0.1.4</version>
 </dependency>
 ```
 
 With Gradle:
 
 ```kotlin
-implementation("com.monindo.protocol:bacnet-server:0.1.3")
+repositories {
+    mavenCentral()
+    maven("https://maven.monindo.com")
+}
+
+dependencies {
+    implementation("com.monindo.protocol:bacnet-server:0.1.4")
+}
 ```
 
 The server brings bacnet-common with it.
@@ -90,6 +112,7 @@ explains each part.
 | Keep the changes of clients across restarts | [Persist state](docs/bacnet/persist-state.md) |
 | Run a server and a client on one port | [Run on a node](docs/bacnet/run-on-a-node.md) |
 | Check a client or library | [Compatibility](docs/bacnet/compatibility.md) |
+| See every public class and method | [Javadoc](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.1.4/javadoc/index.html) |
 | See every page | [Documentation](docs/README.md) |
 | See what changed in each version | [Changelog](CHANGELOG.md) |
 
@@ -128,6 +151,32 @@ not claim IEC 62443 compliance or certification.
 
 To report a vulnerability, read [SECURITY.md](SECURITY.md). To report a bug or ask for a feature, read
 [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## SBOM and signatures
+
+Each release in the Maven repository has an SBOM, in the CycloneDX format. It lists the library and its dependencies,
+with their versions and licences. Read the
+[SBOM of the latest release](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.1.4/bacnet-server-0.1.4-cyclonedx.json).
+
+Monindo signs each file of a release with its release key. The signature of a file is the file with `.asc` added to
+its name, in the same folder. The release key:
+
+- User ID: `Monindo <dev@monindo.com>`
+- Fingerprint: `9B89 50E0 AE27 1249 B236  D753 7F60 8781 D422 5E28`
+
+To verify the jar of the latest release, download the jar and its signature, get the key from a key server, then
+verify the signature:
+
+```bash
+URL=https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.1.4
+curl -fsSLO "$URL/bacnet-server-0.1.4.jar"
+curl -fsSLO "$URL/bacnet-server-0.1.4.jar.asc"
+gpg --keyserver hkps://keys.openpgp.org --recv-keys 9B8950E0AE271249B236D7537F608781D4225E28
+gpg --verify bacnet-server-0.1.4.jar.asc bacnet-server-0.1.4.jar
+```
+
+gpg must print `Good signature from "Monindo <dev@monindo.com>"`. If it warns that the key is not certified, make
+sure that the fingerprint that it prints is the fingerprint above.
 
 ## Monindo protocol libraries
 

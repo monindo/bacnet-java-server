@@ -3,6 +3,35 @@
 The changes in each released version of this library, the most recent first. Each version also has a release page on
 GitHub, with how to get the files and how to verify them.
 
+## 0.1.4 - 2026-12-21
+
+- New `EdeImport`: it makes the objects of one device, or of each device behind a gateway, from an EDE file set. New
+  page `docs/bacnet/load-objects-from-an-ede-file.md`.
+- The import skips each row or column that the server cannot keep, and reports it as an `EdeImportIssue`.
+  `EdeImportOptions` gives a strict mode, bounds, and alarms from the limits of the set.
+- Security: an import installs no write policy, so writes stay refused. No row of the set runs code, and the report
+  holds no text of the set.
+- New `WriteHandler`, set with `writeHandler(..)`: the server waits for it before it applies and answers a permitted
+  write. A refusal, a failure or no outcome in time gives an error, and nothing changes.
+- New limit `ServerLimits.maxWriteHandlerTime`: 2 s by default, 100 ms to 60 s. The server does not ask the handler
+  about writes to the Device object and to Network Port objects.
+- Security: the handler sees only the writes that the write policy permitted. Each refusal of the handler counts in
+  `writesDenied`, with a `WRITE_DENIED` event.
+- New device simulator, a program in the jar. With no code, it publishes one device of an EDE file set, or every device
+  of the set behind a gateway, on BACnet/IP.
+- Security: the simulator refuses every write unless `--allow-write` names the source address. It always refuses
+  device control and the other changes from the network.
+- New pages for the simulator: a tutorial, its options and its security. The package of the simulator is not part of
+  the API.
+- The compatibility page has new results with three third-party clients: objects loaded from an EDE file, copies of
+  third-party devices, and the device simulator.
+- The library is now in the Maven repository https://maven.monindo.com. The README shows how to add it, for Maven and
+  Gradle, and links to the API documentation and the SBOM there.
+- The API documentation links to the API documentation of bacnet-common in the Maven repository.
+- The README has a new section "SBOM and signatures", with the fingerprint of the release key.
+- The issue form "Protocol anomaly" also takes a probe report of a device, from the command `bacnet probe`.
+- Security: the GitHub workflow `central` is removed, so GitHub records no build provenance of the jars.
+
 ## 0.1.3 - 2026-12-18
 
 - Security: `fromAddresses(..)` of each policy and `peerFilter(..)` now decide on the original requester, not on the

@@ -17,6 +17,7 @@ import com.monindo.protocol.bacnet.server.TimeSynchronization;
 import com.monindo.protocol.bacnet.server.RemoteWrite;
 import com.monindo.protocol.bacnet.server.ServerLimits;
 import com.monindo.protocol.bacnet.server.StateStore;
+import com.monindo.protocol.bacnet.server.WriteHandler;
 import com.monindo.protocol.bacnet.server.WritePolicy;
 import com.monindo.protocol.bacnet.diagnostics.DiagnosticListener;
 import com.monindo.protocol.bacnet.node.BACnetNode;
@@ -32,7 +33,7 @@ import java.util.function.Predicate;
 
 /**
  * Validated server configuration, built by {@code BACnetServer.Builder}. Nullable fields: {@code description},
- * {@code location}, {@code bindAddress} (every interface), {@code broadcastAddress} (derived), {@code writeListener},
+ * {@code location}, {@code bindAddress} (every interface), {@code broadcastAddress} (derived), {@code writeHandler}, {@code writeListener},
  * {@code peerFilter}, executors, thread factory and listener (library defaults), {@code reinitializeHandler},
  * {@code timeSyncListener}, {@code stateStore} (no persistence), {@code secureConnect} (BACnet/SC node, BACnet/IP when absent) and {@code hub} (hub function,
  * needs {@code secureConnect}), {@code node} (the server builds its own; when present, the socket, identity, timer and
@@ -44,7 +45,8 @@ public record ServerConfig(int deviceInstance, String deviceName, int vendorId, 
                            String firmwareRevision, String applicationSoftwareVersion, String description,
                            String location, String bindAddress, int port, String broadcastAddress,
                            int broadcastPort, Duration apduTimeout, int retries, Duration segmentTimeout,
-                           WritePolicy writePolicy, Consumer<RemoteWrite> writeListener,
+                           WritePolicy writePolicy, WriteHandler writeHandler,
+                           Consumer<RemoteWrite> writeListener,
                            Predicate<InetSocketAddress> peerFilter, BACnetServer.IAmReply iAmReply,
                            boolean announceOnStart, ServerLimits limits, Executor callbackExecutor,
                            ScheduledExecutorService scheduler, ThreadFactory threadFactory,

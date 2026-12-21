@@ -1,11 +1,16 @@
 package com.monindo.protocol.bacnet.server.snippets;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.monindo.protocol.bacnet.BACnetAddress;
+import com.monindo.protocol.bacnet.BACnetError;
+import com.monindo.protocol.bacnet.BACnetErrorException;
 import com.monindo.protocol.bacnet.BACnetException;
 import com.monindo.protocol.bacnet.BACnetValue;
 import com.monindo.protocol.bacnet.DeviceIdentifier;
+import com.monindo.protocol.bacnet.ErrorClass;
+import com.monindo.protocol.bacnet.ErrorCode;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.ObjectType;
 import com.monindo.protocol.bacnet.Priority;
@@ -13,19 +18,36 @@ import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.PropertyReference;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.client.Blocking;
+import com.monindo.protocol.bacnet.ede.Ede;
+import com.monindo.protocol.bacnet.ede.EdeFormatException;
+import com.monindo.protocol.bacnet.ede.EdeReadOptions;
+import com.monindo.protocol.bacnet.ede.EdeSet;
 import com.monindo.protocol.bacnet.link.InMemoryNetwork;
 import com.monindo.protocol.bacnet.node.BACnetNode;
 import com.monindo.protocol.bacnet.server.BACnetServer;
+import com.monindo.protocol.bacnet.server.EdeDevice;
+import com.monindo.protocol.bacnet.server.EdeImport;
+import com.monindo.protocol.bacnet.server.EdeImportException;
+import com.monindo.protocol.bacnet.server.EdeImportOptions;
 import com.monindo.protocol.bacnet.server.LocalObject;
 import com.monindo.protocol.bacnet.server.RemoteWrite;
 import com.monindo.protocol.bacnet.server.ServerLimits;
+import com.monindo.protocol.bacnet.server.WriteHandler;
 import com.monindo.protocol.bacnet.server.WritePolicy;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -107,10 +129,74 @@ class JavadocSnippetsTest {
         assertThat(policy.permits(write("192.0.2.66", ObjectType.ANALOG_VALUE))).isFalse();
     }
 
+    /** The application's own action on the plant, for the write-handler example. */
+    interface Plant {
+        /** {@code true} when the plant carried out the command. */
+        boolean command(ObjectIdentifier object, BACnetValue value);
+    }
+
+    static WriteHandler writeHandler(Plant plant, Executor executor) {
+        // @start region=write-handler
+        WriteHandler handler = write -> CompletableFuture.supplyAsync(() ->
+                plant.command(write.object(), write.value())                  // the application's own action
+                        ? Optional.<BACnetError>empty()                       // done: the server applies the write
+                        : Optional.of(new BACnetError(ErrorClass.DEVICE, ErrorCode.OPERATIONAL_PROBLEM)),
+                executor);                                                    // never on the request worker
+        // @end
+        return handler;
+    }
+
+    @Test
+    void theHandlerRefusesWhatThePlantCannotDo() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (InMemoryNetwork network = new InMemoryNetwork();
+             BACnetNode serverNode = BACnetNode.builder().dataLink(network.link(new byte[] {1}))
+                     .device(260001, "Boiler room").vendor(999, "Example vendor").build();
+             BACnetNode clientNode = BACnetNode.builder().dataLink(network.link(new byte[] {2})).build();
+             BACnetServer server = BACnetServer.builder().node(serverNode).writePolicy(WritePolicy.allowAll())
+                     .writeHandler(writeHandler((object, value) -> value.equals(new BACnetValue.Enumerated(1)),
+                             executor)).build();
+             BACnetClient client = BACnetClient.builder().node(clientNode).build()) {
+            addObjects(server);
+            server.start();
+            client.connect();
+            DeviceIdentifier device = DeviceIdentifier.of(260001);
+            ObjectIdentifier pump = ObjectIdentifier.of(ObjectType.BINARY_OUTPUT, 1);
+            PropertyReference pv = PropertyReference.of(PropertyIdentifier.PRESENT_VALUE);
+
+            Blocking.await(client.writeProperty(device, pump, pv, new BACnetValue.Enumerated(1), Priority.of(8)), WAIT);
+            assertThat(server.presentValue(pump)).isEqualTo(new BACnetValue.Enumerated(1));
+            assertThatThrownBy(() -> Blocking.await(client.writeProperty(device, pump, pv,
+                    new BACnetValue.Enumerated(0), Priority.of(8)), WAIT))
+                    .isInstanceOfSatisfying(BACnetErrorException.class, e -> assertThat(e.error())
+                            .isEqualTo(new BACnetError(ErrorClass.DEVICE, ErrorCode.OPERATIONAL_PROBLEM)));
+            assertThat(server.presentValue(pump)).isEqualTo(new BACnetValue.Enumerated(1));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private static RemoteWrite write(String from, ObjectType type) throws UnknownHostException {
         BACnetAddress peer = BACnetAddress.ip(InetAddress.getByName(from), BACnetAddress.DEFAULT_PORT);
         return new RemoteWrite(Instant.now(), peer, ObjectIdentifier.of(type, 1),
                 PropertyReference.of(PropertyIdentifier.PRESENT_VALUE), new BACnetValue.Real(1f), Priority.of(8));
+    }
+
+    static BACnetServer edeImport(System.Logger log) throws IOException, EdeFormatException, EdeImportException,
+            BACnetException {
+        // @start region=ede-import
+        EdeSet set = Ede.readSet(Path.of("site"), "Plant", EdeReadOptions.of(StandardCharsets.UTF_8));
+        EdeDevice boiler = EdeImport.device(set, 6001, EdeImportOptions.DEFAULT);
+        boiler.issues().forEach(issue -> log.log(System.Logger.Level.WARNING, "not kept: " + issue));
+        BACnetServer server = BACnetServer.builder()
+                .bindAddress(InetAddress.getByName("192.0.2.30"))
+                .device(boiler.instance(), boiler.name().orElse("Boiler"))
+                .vendor(999, "Example vendor")
+                .build();                                      // writes stay refused: no policy is set
+        boiler.objects().forEach(server::addObject);
+        server.start();
+        // @end
+        return server;
     }
 
     @Test

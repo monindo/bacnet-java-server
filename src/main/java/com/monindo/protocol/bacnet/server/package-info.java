@@ -16,6 +16,12 @@
  *         <td>the server, its options and its limits</td></tr>
  *     <tr><th scope="row">{@link com.monindo.protocol.bacnet.server.LocalObject}</th>
  *         <td>an object that the server serves</td></tr>
+ *     <tr><th scope="row">{@link com.monindo.protocol.bacnet.server.EdeImport},
+ *         {@link com.monindo.protocol.bacnet.server.EdeImportOptions},
+ *         {@link com.monindo.protocol.bacnet.server.EdeDevice},
+ *         {@link com.monindo.protocol.bacnet.server.EdeImportIssue},
+ *         {@link com.monindo.protocol.bacnet.server.EdeImportException}</th>
+ *         <td>make the objects of one device, or of each virtual device of a gateway, from an EDE set</td></tr>
  *     <tr><th scope="row">{@link com.monindo.protocol.bacnet.server.WritePolicy},
  *         {@link com.monindo.protocol.bacnet.server.DeviceControlPolicy},
  *         {@link com.monindo.protocol.bacnet.server.ObjectManagementPolicy},

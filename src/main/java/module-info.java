@@ -19,6 +19,10 @@
  * {@code com.monindo.protocol.bacnet.common} transitively: it gives the identifiers, the values, the failures and the
  * node that a server shares with a client.
  *
+ * <p>The module also holds a device simulator, a program that is not part of the API. It publishes the devices of an
+ * EDE file set without code. Run it with the main class
+ * {@code com.monindo.protocol.bacnet.server.simulator.Simulator}; {@code --help} lists its options.
+ *
  * <h2>Rules for all types</h2>
  * <ul>
  *   <li>The server refuses each request from the network that changes something, until the application installs a

@@ -13,6 +13,10 @@ and [the architecture page](bacnet/architecture.md) to understand the threads an
 | [bacnet/handle-services.md](bacnet/handle-services.md) | list changes, messages and commands from clients |
 | [bacnet/run-on-a-node.md](bacnet/run-on-a-node.md) | run the server and a client on one port |
 | [bacnet/publish-devices-behind-a-gateway.md](bacnet/publish-devices-behind-a-gateway.md) | publish several devices behind one gateway node |
+| [bacnet/load-objects-from-an-ede-file.md](bacnet/load-objects-from-an-ede-file.md) | load the objects of one device, or of a gateway, from an EDE file set |
+| [bacnet/simulate-a-device-from-its-ede-file.md](bacnet/simulate-a-device-from-its-ede-file.md) | first steps with the device simulator: start a device from an EDE file, read it, write to it |
+| [bacnet/simulator-options.md](bacnet/simulator-options.md) | every option of the device simulator, its output and its exit status |
+| [bacnet/simulator-security.md](bacnet/simulator-security.md) | why the simulator belongs on a test network, and what `--allow-write` protects |
 | [bacnet/report-a-protocol-anomaly.md](bacnet/report-a-protocol-anomaly.md) | log anomaly reports, send one to the maintainers |
 | [bacnet/architecture.md](bacnet/architecture.md) | layers, receive path, threads |
 | [bacnet/compatibility.md](bacnet/compatibility.md) | third-party clients tested, results by service |

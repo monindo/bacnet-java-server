@@ -15,6 +15,7 @@
 | `writePolicy(WritePolicy)` | `WritePolicy.denyAll()` | **security default**: decides WriteProperty and WritePropertyMultiple |
 | `stateStore(StateStore)` | none (nothing survives a restart) | a change from a client is answered only after the store committed it; see [keep changes across restarts](persist-state.md) |
 | `deviceProperty(PropertyIdentifier, BACnetValue)` | none | a read-only proprietary property of the Device object; see [proprietary properties](add-proprietary-properties.md) |
+| `writeHandler(WriteHandler)` | none (each permitted write is applied and answered at once) | carries out each permitted write before it is applied and answered; a refusal, a failure or no outcome within `maxWriteHandlerTime` gives an Error and changes nothing; asked on a request worker, which waits; not asked for the Device object and Network Ports (see [the API page](api.md)) |
 | `writeListener(Consumer<RemoteWrite>)` | none | called after each committed network write, on the callback executor |
 | `deviceControlPolicy(DeviceControlPolicy)` | `DeviceControlPolicy.denyAll()` | **security default**: decides DeviceCommunicationControl and ReinitializeDevice |
 | `deviceControlPassword(char[])` | none (a request password is then ignored) | 1..20 characters; copied; checked after the policy; overwritten on `close()` |
@@ -74,6 +75,7 @@ segmented response limits below apply in both cases.
 | `maxFileSize` | 1 MiB (0..64 MiB) | a File object with a larger maximum or content is refused by `addObject`; AtomicWriteFile past a file's maximum gets services/file-full |
 | `maxLogBufferSize` | 10000 records (1..1000000) | a Trend Log with a larger Buffer_Size is refused by `addObject` |
 | `minLogIntervalSeconds` | 1 (1..86400) | a Trend Log with a shorter Log_Interval is refused by `addObject`; a write of Log_Interval below it gets property/value-out-of-range |
+| `maxWriteHandlerTime` | 2 s (100 ms..60 s) | with a `writeHandler`: the longest wait for it; then Error device/operational-problem, and the write is never applied |
 | `stateCommitTimeout` | 2 s (100 ms..60 s) | with a `stateStore`: a commit that takes longer is not answered; a request that waits longer for a busy store gets Error device/device-busy |
 | `maxQueuedRequests` | 256 | request dropped (no answer, counted) |
 | `maxConcurrentRequests` | 4 (1..64) | requests wait in the queue; with 1 they run one after the other |

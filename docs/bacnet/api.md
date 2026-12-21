@@ -1,9 +1,10 @@
 # API
 
 The server API is in `com.monindo.protocol.bacnet.server` (`BACnetServer`, `LocalObject`, `ServerLimits`,
-`WritePolicy`, `RemoteWrite`, `DeviceControlPolicy`, `RemoteDeviceControl`, `TimeSynchronization`,
+`WritePolicy`, `WriteHandler`, `RemoteWrite`, `DeviceControlPolicy`, `RemoteDeviceControl`, `TimeSynchronization`,
 `ObjectManagementPolicy`, `RemoteObjectManagement`, `FileWritePolicy`, `RemoteFileWrite`,
-`AlarmAcknowledgementPolicy`, `RemoteAlarmAcknowledgement`, `ServerStatistics`); the values, identifiers, exceptions and diagnostics types it uses
+`AlarmAcknowledgementPolicy`, `RemoteAlarmAcknowledgement`, `ServerStatistics`, and `EdeImport` with its
+options, result and report, to [load objects from an EDE file](load-objects-from-an-ede-file.md)); the values, identifiers, exceptions and diagnostics types it uses
 come from bacnet-java-common (`com.monindo.protocol.bacnet`, `com.monindo.protocol.bacnet.diagnostics`), which the
 server module requires transitively. The example below is compiled by `DocExamplesTest`, so it stays in step with the
 API.
@@ -34,12 +35,18 @@ server.updatePresentValue(ObjectIdentifier.of(ObjectType.ANALOG_INPUT, 1), new B
   `IllegalStateException`.
 - `WritePolicy`: `denyAll()`, `allowAll()`, `fromAddresses(…)`, `and(…)`, or a lambda over `RemoteWrite` (time, peer,
   object, property, value, priority, requester). It runs on a request worker and can be called from several workers at once; an exception is a refusal.
+- `WriteHandler`: carries out a permitted write before the server applies and answers it. The write listener runs
+  after the answer, so it cannot make a write fail; a handler can. The server asks it after the policy and after the
+  property model accepted the value, and waits for its `CompletionStage` up to `ServerLimits.maxWriteHandlerTime`
+  (2 s). An empty `Optional` applies the write. An error is the answer, and nothing changes. A failure, an exception
+  or no outcome in time gives Error device/operational-problem, and nothing changes. Writes to the Device object and to
+  a Network Port are applied as without a handler. Do the work on your own executor: the request worker waits.
 - `fromAddresses(…)` of every policy decides on the requester: the IP address of a client on the local network. A
   request through a router has a requester only on a [virtual device](publish-devices-behind-a-gateway.md), when the
   client is on the gateway's own BACnet/IPv4 network. Otherwise `requester()` is `null` and `fromAddresses(…)`
   refuses.
 - `statistics()` returns a `ServerStatistics` record (datagrams, requests served, rejected, dropped, duplicates,
-  writes accepted and denied, I-Am sent, COV notifications, segmented responses, active subscriptions, objects,
+  writes accepted and denied (by the policy or the write handler), I-Am sent, COV notifications, segmented responses, active subscriptions, objects,
   device-control requests accepted and denied, time synchronisations received, object management, file writes and
   alarm acknowledgements accepted and denied).
 

@@ -1,5 +1,6 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.WriteHandler;
 import com.monindo.protocol.bacnet.server.WritePolicy;
 import com.monindo.protocol.bacnet.apdu.PropertyCodec;
 import com.monindo.protocol.bacnet.apdu.RangeCodec;
@@ -18,6 +19,12 @@ import com.monindo.protocol.bacnet.diagnostics.DiagnosticEvent.Kind;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
@@ -107,18 +114,30 @@ final class PropertyHandler extends ServiceHandler {
         }
     }
 
-    /** A write and the policy's verdict on it: why it refused, or {@code null}. */
-    private record Checked(RemoteWrite write, long priority, String what, String refused) {
+    /**
+     * A write and the verdicts on it before it is applied: why the policy refused it, or {@code null}; the error of the
+     * property model's check or of the write handler, or {@code null}. Both are {@code null} without a handler, or
+     * when the handler accepted the write.
+     */
+    private record Checked(RemoteWrite write, long priority, String what, String refused, BACnetError error) {
 
         boolean permitted() {
-            return refused == null;
+            return refused == null && error == null;
         }
     }
 
-    /** One write from the network: policy first, then the property model's checks. {@code null} on success. */
+    /**
+     * One write from the network: policy first, then, with a write handler, the property model's check on a copy and
+     * the handler, then the property model's checks as it is applied. {@code null} on success.
+     */
     private BACnetError write(BACnetAddress source, PropertyCodec.WriteRequest req) {
         Checked checked = check(source, req);
-        return checked.permitted() ? apply(checked) : deny(checked);
+        return checked.permitted() ? apply(checked) : failure(checked);
+    }
+
+    /** The error of a write that was not applied; a refusal of the policy is counted and reported here. */
+    private BACnetError failure(Checked checked) {
+        return checked.refused() != null ? deny(checked) : checked.error();
     }
 
     private Checked check(BACnetAddress source, PropertyCodec.WriteRequest req) {
@@ -131,7 +150,54 @@ final class PropertyHandler extends ServiceHandler {
                 w.requester() != null);
         String what = object + " " + req.reference().property().name()
                 + (priority != null ? " @" + priority.level() : "");
-        return new Checked(w, req.priority(), what, refused);
+        WriteHandler handler = config.writeHandler();
+        BACnetError error = refused == null && handler != null ? handled(handler, w, req.priority(), what) : null;
+        return new Checked(w, req.priority(), what, refused, error);
+    }
+
+    /**
+     * Asks the write handler about a permitted write, after the property model's check on a private copy. The worker
+     * waits for the handler, up to the limit. {@code null} when the write may be applied, else the error to answer.
+     */
+    private BACnetError handled(WriteHandler handler, RemoteWrite w, long priority, String what) {
+        try {
+            if (!database.trial(w.object(), w.property(), w.value(), priority)) {
+                return null; // no private copy: applied as without a handler
+            }
+        } catch (PropertyException e) {
+            return e.error(); // the model refuses it: the handler never sees it
+        }
+        Optional<BACnetError> outcome;
+        try {
+            CompletionStage<Optional<BACnetError>> stage = handler.handle(w);
+            if (stage == null) {
+                stats.listenerFailures.increment();
+                return refusedByHandler(w, what, "the write handler returned no stage", HANDLER_FAILED);
+            }
+            outcome = stage.toCompletableFuture().get(limits.maxWriteHandlerTime().toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            return refusedByHandler(w, what, "the write handler did not finish in time", HANDLER_FAILED);
+        } catch (ExecutionException | CancellationException e) {
+            return refusedByHandler(w, what, "the write handler failed", HANDLER_FAILED);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); // the server is closing
+            return refusedByHandler(w, what, "the server closed while the write handler worked", HANDLER_FAILED);
+        } catch (RuntimeException e) {
+            stats.listenerFailures.increment();
+            return refusedByHandler(w, what, "the write handler threw " + e.getClass().getSimpleName(),
+                    HANDLER_FAILED);
+        }
+        if (outcome == null) {
+            stats.listenerFailures.increment();
+            return refusedByHandler(w, what, "the write handler gave no outcome", HANDLER_FAILED);
+        }
+        return outcome.map(error -> refusedByHandler(w, what, "refused by the write handler", error)).orElse(null);
+    }
+
+    private BACnetError refusedByHandler(RemoteWrite w, String what, String reason, BACnetError error) {
+        stats.writesDenied.increment();
+        diagnostics.emit(Kind.WRITE_DENIED, w.peer(), what + ": " + reason);
+        return error;
     }
 
     private BACnetError deny(Checked checked) {
@@ -184,7 +250,7 @@ final class PropertyHandler extends ServiceHandler {
             int from = next[0];
             Checked first = checked.get(from);
             if (!first.permitted()) {
-                return refusal.apply(deny(first), from);
+                return refusal.apply(failure(first), from);
             }
             if (database.isNetworkPort(first.write().object())) {
                 BACnetError error = apply(first);
@@ -221,7 +287,8 @@ final class PropertyHandler extends ServiceHandler {
                         return ack;
                     }
                     if (late) {
-                        return refusal.apply(checked.get(end).permitted() ? DEVICE_BUSY : deny(checked.get(end)), end);
+                        return refusal.apply(checked.get(end).permitted() ? DEVICE_BUSY : failure(checked.get(end)),
+                                end);
                     }
                     next[0] = end;
                     return null;

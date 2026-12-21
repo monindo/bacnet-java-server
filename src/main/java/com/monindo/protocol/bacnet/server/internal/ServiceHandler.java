@@ -26,6 +26,8 @@ abstract class ServiceHandler {
     static final BACnetError DEVICE_BUSY = new BACnetError(ErrorClass.DEVICE, ErrorCode.DEVICE_BUSY);
     /** The store failed: nothing of the request was applied. */
     static final BACnetError STORE_FAILED = new BACnetError(ErrorClass.DEVICE, ErrorCode.OPERATIONAL_PROBLEM);
+    /** The write handler failed, threw or did not finish in time: the write was not applied. */
+    static final BACnetError HANDLER_FAILED = new BACnetError(ErrorClass.DEVICE, ErrorCode.OPERATIONAL_PROBLEM);
     /** ComplexACK header without segmentation: PDU type, invoke id, service choice. */
     static final int COMPLEX_ACK_HEADER = 3;
 
