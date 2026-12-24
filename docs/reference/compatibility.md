@@ -1,8 +1,7 @@
 # Compatibility
 
-The third-party BACnet clients that were tested against bacnet-java-server, and the result of a run of standard
-test cases. The tests ran from 2026-12-05 to 2026-12-20 on the development code of that date. Version 0.1.0 was
-released on 2026-12-15.
+The third-party BACnet clients that were tested against bacnet-java-server, and the result of a run of standard test
+cases. The tests ran on 2026-12-24. Each section gives its date and its version.
 
 ## Test conditions
 
@@ -11,7 +10,9 @@ released on 2026-12-15.
 - For the tests, the server allows writes and device control. By default, it refuses them. The tests of objects
   loaded from an EDE file keep the default. The tests of the device simulator use its own options only.
 
-## Basic services, 2026-12-05
+## Basic services, 2026-12-24
+
+Version 0.2.0.
 
 | Client | Discovery | Read | Write with priority, relinquish | Refused write | Unknown object and property |
 |---|---|---|---|---|---|
@@ -29,7 +30,9 @@ BACnet4J or BACpypes3.
 3. PLC4Go cannot read Status_Flags.
 4. PLC4Go waits until its timeout for the answer to an unknown property.
 
-## Other services, 2026-12-13
+## Other services, 2026-12-24
+
+Version 0.2.0.
 
 | Client | Services | Result |
 |---|---|---|
@@ -43,14 +46,17 @@ BACnet4J or BACpypes3.
 5. A PrivateTransfer with one primitive parameter is rejected: BACnet4J encodes that parameter without the enclosing
    tags. PrivateTransfer with a constructed parameter passes.
 6. bacnet-stack sends WriteGroup in another layout than the standard one. The server drops it by default.
-   [`acceptNonStandardWriteGroup(true)`](handle-services.md#receive-writegroup-from-stacks-that-use-another-layout)
+   [`acceptNonStandardWriteGroup(true)`](../how-to/handle-services.md#receive-writegroup-from-stacks-that-use-another-layout)
    accepts it.
 
-## Standard test cases, 2026-12-14
+## Standard test cases, 2026-12-24
+
+Version 0.2.0.
 
 A test tool of this project sends 148 standard test cases to the server: discovery, ReadProperty and
 ReadPropertyMultiple, writes and the priority array, COV, object types, error answers, segmentation, device
-management, other services, BACnet/IP and network messages. 145 pass. The other 3 show a behaviour that the standard permits:
+management, other services, BACnet/IP and network messages. 145 pass. The other 3 show a behaviour that the standard
+permits:
 
 | Test case | Behaviour of the server |
 |---|---|
@@ -58,10 +64,12 @@ management, other services, BACnet/IP and network messages. 145 pass. The other 
 | DeviceCommunicationControl disables the device | The server has a password, and the test case sends none. |
 | What-Is-Network-Number | In this test, the node of the server has no configured network number and is not a gateway, so it does not answer. The standard requires this. |
 
-On 2026-12-13, the BACnet/SC hub function of the server passed the 38 hub test cases of the same tool: connection
+On 2026-12-24, the BACnet/SC hub function of the server passed the 38 hub test cases of the same tool: connection
 rules, certificate checks, TLS version, heartbeat and disconnect.
 
-## Virtual devices behind a gateway, 2026-12-17
+## Virtual devices behind a gateway, 2026-12-24
+
+Version 0.2.0.
 
 One gateway node (Device 4100 on network 100) routes to a virtual network (2001) with three virtual devices, 5001 to
 5003. A write policy allows writes on 5001; 5002 and 5003 keep the default. Each client ran twice: on network 100,
@@ -83,7 +91,9 @@ the router (the 12 that can pass a router).
    back onto network 100, and the gateway discards a message that comes back to its own network. Behind the router,
    BACnet4J passed.
 
-## Objects loaded from an EDE file, 2026-12-19
+## Objects loaded from an EDE file, 2026-12-24
+
+Version 0.2.0.
 
 A server loads one device of an EDE file set that this project wrote: nine objects, analog, binary and multi-state.
 A gateway loads the two devices of the same set as virtual devices. The set also has two rows that the server cannot
@@ -118,7 +128,9 @@ that the server loaded: name, description, units, ranges, priority array, relinq
 11. The three multi-state objects of the source have no State_Text, so the file does not give their number of
     states. The server does not load them, and reports them.
 
-## Device simulator, 2026-12-20
+## Device simulator, 2026-12-24
+
+Version 0.2.0.
 
 The [device simulator](simulator-options.md) runs in a container, as a user runs it, with the EDE file set of the
 section above. One simulator publishes device 6001. Another publishes both devices of the set behind a gateway

@@ -39,6 +39,8 @@ final class SegmentReceiver {
         int expected;
         int sinceAck;
         ScheduledFuture<?> timer;
+        /** Names the current timer: one that already waits for the lock when it is replaced does nothing. */
+        long timerGeneration;
 
         Tx(Apdu.ConfirmedRequest first, int window) {
             this.first = first;
@@ -167,16 +169,17 @@ final class SegmentReceiver {
         if (tx.timer != null) {
             tx.timer.cancel(false);
         }
+        long mine = ++tx.timerGeneration;
         try {
-            tx.timer = scheduler.schedule(() -> expire(key, tx), timeout.toMillis(), TimeUnit.MILLISECONDS);
+            tx.timer = scheduler.schedule(() -> expire(key, tx, mine), timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException e) {
             end(key, tx); // shutting down
         }
     }
 
-    private void expire(Key key, Tx tx) {
+    private void expire(Key key, Tx tx, long timer) {
         synchronized (lock) {
-            if (active.get(key) != tx) {
+            if (active.get(key) != tx || timer != tx.timerGeneration) {
                 return;
             }
             end(key, tx);

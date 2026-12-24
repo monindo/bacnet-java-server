@@ -119,7 +119,7 @@ final class ObjectDatabase {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.config = config;
         this.device = new DeviceObject(config, this::identifiersLocked);
-        names.put(config.deviceName(), device.identifier());
+        names.put(config.identity().name(), device.identifier());
         this.networkPort = new DatabasePort(this, config);
     }
 

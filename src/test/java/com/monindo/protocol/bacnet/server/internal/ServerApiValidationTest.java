@@ -53,6 +53,9 @@ class ServerApiValidationTest {
         assertThatThrownBy(() -> BACnetServer.builder().device(1, "d").vendor(1, "v")
                 .bindAddress(InetAddress.getByName("::1")).broadcastPort(47808).build())
                 .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> BACnetServer.builder().device(1, "d").vendor(1, "v")
+                .bindAddress(InetAddress.getByName("::")).build())
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("one bindAddress");
         assertThatThrownBy(() -> BACnetServer.builder().multicastGroup(InetAddress.getByName("::1")))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> BACnetServer.builder().port(70_000)).isInstanceOf(IllegalArgumentException.class);

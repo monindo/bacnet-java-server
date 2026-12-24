@@ -1,4 +1,4 @@
-# How to keep changes across restarts
+# Keep changes across restarts
 
 By default, a server keeps everything in memory. After a restart it has the values that your application configured.
 Give the server a `StateStore` to keep what changed after that.
@@ -132,7 +132,7 @@ server.start(); // loads the stored changes into the objects
 3. Handle a failure of `start()`. It throws `UncheckedIOException` when the store cannot be loaded.
 
 A store does not permit any write. Network writes stay refused until you install a
-[write policy](api.md).
+[write policy](../reference/api-overview.md).
 
 ## 3. Protect the file
 

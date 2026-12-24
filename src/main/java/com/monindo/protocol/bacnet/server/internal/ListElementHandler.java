@@ -142,7 +142,7 @@ final class ListElementHandler extends ServiceHandler {
     private Answer done(Apdu.ConfirmedRequest c, RemoteListChange change, BACnetValue written, String what) {
         stats.writesAccepted.increment();
         diagnostics.emit(Kind.WRITE_ACCEPTED, change.peer(), what);
-        Consumer<RemoteWrite> listener = config.writeListener();
+        Consumer<RemoteWrite> listener = config.access().writeListener();
         if (listener != null) {
             RemoteWrite done = new RemoteWrite(change.time(), change.peer(), change.object(), change.property(),
                     written, null, requester(change.peer()));

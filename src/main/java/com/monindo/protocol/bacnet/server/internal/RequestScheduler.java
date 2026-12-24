@@ -8,8 +8,8 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.Consumer;
 
 /**
  * The bounded queue of confirmed requests and the workers that execute them. The workers are the scheduler's own
@@ -28,6 +28,8 @@ final class RequestScheduler {
     private final int workerCount;
     /** The most requests that call application code at once. */
     private final int maxGated;
+    /** Told when a request task throws: a defect, which must not cost a worker or its slot. */
+    private final Consumer<RuntimeException> failed;
     private final Object lock = new Object();
     private final LinkedList<Job> queue = new LinkedList<>();
     private final Set<BACnetAddress> busy = new HashSet<>();
@@ -41,7 +43,8 @@ final class RequestScheduler {
     /** Requests of this scheduler running on the shared executor now. */
     private int sharedRunning;
 
-    RequestScheduler(int capacity, int workerCount) {
+    RequestScheduler(int capacity, int workerCount, Consumer<RuntimeException> failed) {
+        this.failed = failed;
         this.capacity = capacity;
         this.workerCount = workerCount;
         this.maxGated = Math.max(1, workerCount - 1);
@@ -97,8 +100,9 @@ final class RequestScheduler {
         sharedTasks++;
         try {
             shared.execute(this::drainShared);
-        } catch (RejectedExecutionException e) {
-            sharedTasks--; // the executor is shut down: the queued requests stay unanswered, as on stop
+        } catch (RuntimeException e) {
+            // Shut down, or an application's executor that fails: the queued requests wait for the next one.
+            sharedTasks--;
         }
     }
 
@@ -115,7 +119,7 @@ final class RequestScheduler {
                 sharedRunning++;
             }
             try {
-                job.task().run();
+                run(job);
             } finally {
                 synchronized (lock) {
                     sharedRunning--;
@@ -164,7 +168,8 @@ final class RequestScheduler {
                     try {
                         lock.wait();
                     } catch (InterruptedException e) {
-                        return;
+                        // stop() sets "stopped" first. Else application code called by a request left the thread
+                        // interrupted, which must not cost a worker.
                     }
                     job = next();
                 }
@@ -173,7 +178,7 @@ final class RequestScheduler {
                 }
             }
             try {
-                job.task().run();
+                run(job);
             } finally {
                 if (job.gated()) {
                     synchronized (lock) {
@@ -183,6 +188,14 @@ final class RequestScheduler {
                     }
                 }
             }
+        }
+    }
+
+    private void run(Job job) {
+        try {
+            job.task().run();
+        } catch (RuntimeException e) {
+            failed.accept(e);
         }
     }
 

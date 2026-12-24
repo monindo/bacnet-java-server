@@ -175,7 +175,7 @@ final class MessageHandler extends ServiceHandler {
             return;
         }
         YouAreRequest request = ServiceCodec.decode(YouAreRequest.TYPE, params, decodeLimits);
-        if (request.vendorId() == config.vendorId() && request.modelName().text().equals(config.modelName())) {
+        if (request.vendorId() == config.identity().vendorId() && request.modelName().text().equals(config.identity().modelName())) {
             tell(source, handlers.youAre(), YouAreRequest.TYPE, params);
         }
     }

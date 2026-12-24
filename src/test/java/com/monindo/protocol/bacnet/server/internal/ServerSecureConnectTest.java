@@ -13,11 +13,11 @@ import com.monindo.protocol.bacnet.SecureConnect;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.client.DiscoveredDevice;
 import com.monindo.protocol.bacnet.kb.Requirement;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.sctest.TestPki;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.server.ScHub;
 import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -56,12 +56,6 @@ class ServerSecureConnectTest {
         }
     }
 
-    private static int freeTcpPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return s.getLocalPort();
-        }
-    }
-
     private static SecureConnect.Builder node(int port, String cert) {
         TestPki.Identity id = PKI.valid(cert);
         return SecureConnect.builder(URI.create("wss://127.0.0.1:" + port), UUID.randomUUID())
@@ -97,7 +91,7 @@ class ServerSecureConnectTest {
     @Test
     @Requirement({"REQ-SC-022", "REQ-SC-023", "REQ-SC-024"})
     void aClientOnBacnetScReadsTheServerThroughItsOwnHub() throws Exception {
-        int port = freeTcpPort();
+        int port = TestPorts.tcp();
         server = startServer(port, b -> { });
         assertThat(server.localAddress().getPort()).isEqualTo(port);
         client = BACnetClient.builder().secureConnect(node(port, "client").build())
@@ -117,7 +111,7 @@ class ServerSecureConnectTest {
 
     @Test
     void remoteWritesStayDeniedByDefaultOverBacnetSc() throws Exception {
-        int port = freeTcpPort();
+        int port = TestPorts.tcp();
         server = startServer(port, b -> { });
         client = BACnetClient.builder().secureConnect(node(port, "client").build())
                 .apduTimeout(Duration.ofMillis(1500)).retries(1).build();
@@ -131,7 +125,7 @@ class ServerSecureConnectTest {
     @Test
     @Requirement("REQ-SC-022")
     void thePeerFilterRefusesHubConnectionsFromOtherPeers() throws Exception {
-        int port = freeTcpPort();
+        int port = TestPorts.tcp();
         java.util.concurrent.atomic.AtomicInteger seen = new java.util.concurrent.atomic.AtomicInteger();
         // the server's own node is the first connection and passes; every other peer is refused
         server = startServer(port, b -> b.peerFilter(peer -> seen.incrementAndGet() == 1));
@@ -142,7 +136,7 @@ class ServerSecureConnectTest {
 
     @Test
     void startFailsClosedWithoutUsableCredentials() throws Exception {
-        int port = freeTcpPort();
+        int port = TestPorts.tcp();
         TestPki.Identity expired = PKI.expired();
         BACnetServer s = BACnetServer.builder().device(5, "x").vendor(1, "v")
                 .secureConnect(SecureConnect.builder(URI.create("wss://127.0.0.1:" + port), UUID.randomUUID())
@@ -226,8 +220,8 @@ class ServerSecureConnectTest {
     void aFailoverHubWhoseOwnNodeIsOnThePrimaryHubDoesNotBridgeTheTwoNetworks() throws Exception {
         DeviceIdentifier devP = DeviceIdentifier.of(2001);
         DeviceIdentifier devF = DeviceIdentifier.of(2002);
-        int primaryPort = freeTcpPort();
-        int failoverPort = freeTcpPort();
+        int primaryPort = TestPorts.tcp();
+        int failoverPort = TestPorts.tcp();
         BACnetServer primary = startDevice(2001, primaryPort, node(primaryPort, "device").build());
         // F is the failover hub of its own node as well: the node's primary hub is P's hub, its failover hub is F's own
         startDevice(2002, failoverPort, node(primaryPort, "device")

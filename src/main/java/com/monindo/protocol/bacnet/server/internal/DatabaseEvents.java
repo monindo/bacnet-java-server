@@ -39,12 +39,12 @@ final class DatabaseEvents {
         }
     }
 
-    /** Every point with event reporting, in Object_List order. */
+    /** Every point with event reporting and event detection enabled, in Object_List order. */
     List<EventView> eventObjects() {
         List<EventView> out = new ArrayList<>();
         db.locked(() -> {
             for (ServedObject so : db.objects.values()) {
-                if (so instanceof PointObject o && o.hasEventReporting()) {
+                if (so instanceof PointObject o && o.hasEventReporting() && o.detectsEvents()) {
                     out.add(new EventView(o.identifier(), o.eventState(), o.ackedTransitions(), o.eventTimeStamps(),
                             o.spec.eventReporting().orElseThrow()));
                 }

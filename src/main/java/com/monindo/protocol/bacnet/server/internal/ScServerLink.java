@@ -63,16 +63,16 @@ final class ScServerLink {
      * and waits for its first hub connection.
      */
     Link openSecureConnect() throws BACnetTransportException {
-        SecureConnect sc = config.secureConnect();
+        SecureConnect sc = config.sc().secureConnect();
         ScSettings settings;
         try {
             loadCertificateFiles(sc);
             settings = ScSettings.from(sc);
-            if (config.directAccept() != null) {
-                settings = settings.withDirectAccept(config.directAccept().advertisedUris(),
-                        config.directAccept().maxConnections());
+            if (config.sc().directAccept() != null) {
+                settings = settings.withDirectAccept(config.sc().directAccept().advertisedUris(),
+                        config.sc().directAccept().maxConnections());
             }
-            if (config.hub() != null) {
+            if (config.sc().hub() != null) {
                 startHub(sc);
             }
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
@@ -111,7 +111,7 @@ final class ScServerLink {
     /** The direct listener needs the link, and must listen before the link announces itself. */
     void prepareSecureLink(ScLink link, ScSettings settings) throws BACnetTransportException {
         scLink = link;
-        if (config.directAccept() == null) {
+        if (config.sc().directAccept() == null) {
             return;
         }
         try {
@@ -126,7 +126,7 @@ final class ScServerLink {
     }
 
     void startHub(SecureConnect sc) throws IOException, GeneralSecurityException {
-        ScHub h = config.hub();
+        ScHub h = config.sc().hub();
         javax.net.ssl.SSLContext tls = ScTls.context(h.certificate(), h.privateKey(), h.caCertificates(),
                 h.revocationList(), null);
         // W-28: the Connect-Accept carries the VMAC of the Network Port, i.e. the node's current VMAC; the value below
@@ -149,7 +149,7 @@ final class ScServerLink {
     }
 
     void startDirectListener(ScSettings settings) throws IOException {
-        ScDirectAccept d = config.directAccept();
+        ScDirectAccept d = config.sc().directAccept();
         directListener = new DirectListener(settings.tls(), ServerConfig.address(d.bindAddress()), d.port(),
                 d.maxConnections(), settings.maxBvlc(), (int) d.connectWait().toMillis(), config.peerFilter(),
                 threadFactory, () -> scLink);
@@ -189,7 +189,7 @@ final class ScServerLink {
         @Override
         public com.monindo.protocol.bacnet.transport.sc.ScConnectionStatus failoverHub() {
             ScLink l = scLink;
-            return l == null || config.secureConnect().failoverHub() == null ? null : l.failoverHubStatus();
+            return l == null || config.sc().secureConnect().failoverHub() == null ? null : l.failoverHubStatus();
         }
 
         @Override

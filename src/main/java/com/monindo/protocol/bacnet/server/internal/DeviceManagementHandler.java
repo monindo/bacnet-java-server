@@ -143,7 +143,7 @@ final class DeviceManagementHandler extends ServiceHandler {
             refused = OPTIONAL_NOT_SUPPORTED;
             deny(source, what + ": state not supported");
         }
-        Consumer<RemoteDeviceControl.Reinitialize> handler = config.reinitializeHandler();
+        Consumer<RemoteDeviceControl.Reinitialize> handler = config.access().reinitializeHandler();
         if (refused == null && handler == null) {
             refused = SERVICE_REQUEST_DENIED;
             deny(source, what + ": no reinitialize handler");
@@ -184,7 +184,7 @@ final class DeviceManagementHandler extends ServiceHandler {
      */
     private BACnetError authorize(BACnetAddress source, RemoteDeviceControl request, boolean hasPassword,
                                   boolean passwordMatches, String what) {
-        DeviceControlPolicy policy = config.deviceControlPolicy();
+        DeviceControlPolicy policy = config.access().deviceControlPolicy();
         String refused = refusal(policy::permits, request, "device-control policy",
                 policy == DeviceControlPolicy.denyAll(), source, request.requester() != null);
         if (refused != null) {
@@ -255,7 +255,7 @@ final class DeviceManagementHandler extends ServiceHandler {
      */
     void onTimeSync(BACnetAddress source, DeviceManagementCodec.TimeSync sync, boolean utc) {
         stats.timeSynchronizations.increment();
-        Consumer<TimeSynchronization> listener = config.timeSyncListener();
+        Consumer<TimeSynchronization> listener = config.access().timeSyncListener();
         if (listener == null) {
             return;
         }

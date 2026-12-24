@@ -7,15 +7,15 @@
 | `device(int, String)` | **none: required** | instance 0..4194302, non-empty name |
 | `vendor(int, String)` | **none: required** | identifier 0..65535 |
 | `bindAddress(InetAddress)` / `bindAllInterfaces()` | **none: one is required** | IPv4, or an IPv6 address for BACnet/IPv6 (all interfaces is IPv4). A server bound to one address also receives the broadcasts of that interface (Who-Is, Who-Has), with a fixed port |
-| `node(BACnetNode)` | none (the server builds its own) | share a [node](run-on-a-node.md) with a client; excludes the binding (`secureConnect` included), identity, timer and thread settings |
+| `node(BACnetNode)` | none (the server builds its own) | share a [node](../how-to/run-on-a-node.md) with a client; excludes the binding (`secureConnect` included), identity, timer and thread settings |
 | `port(int)` | 47808 | 0..65535 (0 = ephemeral, tests) |
 | `broadcastAddress(InetAddress)` / `broadcastPort(int)` | directed broadcast of the bound interface / the local port (47808 if ephemeral) | destination of broadcast I-Am |
 | `multicastGroup(InetAddress)` | `ff02::bac0` | BACnet/IPv6 only; `broadcastAddress` and `broadcastPort` are refused there |
 | `apduTimeout(Duration)` / `retries(int)` / `segmentTimeout(Duration)` | 3 s / 3 / the APDU timeout | published in the Device object; used for segmented responses and confirmed notifications |
 | `writePolicy(WritePolicy)` | `WritePolicy.denyAll()` | **security default**: decides WriteProperty and WritePropertyMultiple |
-| `stateStore(StateStore)` | none (nothing survives a restart) | a change from a client is answered only after the store committed it; see [keep changes across restarts](persist-state.md) |
-| `deviceProperty(PropertyIdentifier, BACnetValue)` | none | a read-only proprietary property of the Device object; see [proprietary properties](add-proprietary-properties.md) |
-| `writeHandler(WriteHandler)` | none (each permitted write is applied and answered at once) | carries out each permitted write before it is applied and answered; a refusal, a failure or no outcome within `maxWriteHandlerTime` gives an Error and changes nothing; asked on a request worker, which waits; not asked for the Device object and Network Ports (see [the API page](api.md)) |
+| `stateStore(StateStore)` | none (nothing survives a restart) | a change from a client is answered only after the store committed it; see [keep changes across restarts](../how-to/persist-state.md) |
+| `deviceProperty(PropertyIdentifier, BACnetValue)` | none | a read-only proprietary property of the Device object; see [proprietary properties](../how-to/add-proprietary-properties.md) |
+| `writeHandler(WriteHandler)` | none (each permitted write is applied and answered at once) | carries out each permitted write before it is applied and answered; a refusal, a failure or no outcome within `maxWriteHandlerTime` gives an Error and changes nothing; asked on a request worker, which waits; not asked for the Device object and Network Ports (see [the API page](api-overview.md)) |
 | `writeListener(Consumer<RemoteWrite>)` | none | called after each committed network write, on the callback executor |
 | `deviceControlPolicy(DeviceControlPolicy)` | `DeviceControlPolicy.denyAll()` | **security default**: decides DeviceCommunicationControl and ReinitializeDevice |
 | `deviceControlPassword(char[])` | none (a request password is then ignored) | 1..20 characters; copied; checked after the policy; overwritten on `close()` |
@@ -27,19 +27,20 @@
 | `alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy)` | `AlarmAcknowledgementPolicy.denyAll()` | **security default**: decides AcknowledgeAlarm |
 | `alarmAcknowledgementListener(Consumer<RemoteAlarmAcknowledgement>)` | none | called after each applied AcknowledgeAlarm, on the callback executor |
 | `listElementPolicy(ListElementPolicy)` | `ListElementPolicy.denyAll()` | **security default**: decides AddListElement and RemoveListElement |
-| `privateTransferHandler`, `textMessageHandler`, `lifeSafetyHandler`, `writeGroupListener`, `youAreListener`, `whoAmIListener`, `auditNotificationHandler`, `auditLogQueryHandler`, `authRequestHandler` | none (not executed) | see [how to handle services](handle-services.md) |
+| `privateTransferHandler`, `textMessageHandler`, `lifeSafetyHandler`, `writeGroupListener`, `youAreListener`, `whoAmIListener`, `auditNotificationHandler`, `auditLogQueryHandler`, `authRequestHandler` | none (not executed) | see [how to handle services](../how-to/handle-services.md) |
 | `timeSyncListener(Consumer<TimeSynchronization>)` | none (counted, discarded, not in Protocol_Services_Supported) | called on the callback executor; the server sets no clock |
-| `peerFilter(Predicate<InetSocketAddress>)` | none (every source) | drops datagrams before decoding; a request through a router is also tested on its requester, and dropped when the requester is unknown (see `fromAddresses` in [the API page](api.md)); a dropped request sent to the server alone raises `PEER_REFUSED`, once per peer and minute, and a dropped broadcast is only counted; runs on the receive thread and must not block; refused on a data link |
+| `peerFilter(Predicate<InetSocketAddress>)` | none (every source) | drops datagrams before decoding; a request through a router is also tested on its requester, and dropped when the requester is unknown (see `fromAddresses` in [the API page](api-overview.md)); a dropped request sent to the server alone raises `PEER_REFUSED`, once per peer and minute, and a dropped broadcast is only counted; runs on the receive thread and must not block; refused on a data link |
 | `iAmReply(IAmReply)` | `BROADCAST` | `UNICAST` answers the requester only (both are conformant); a remote requester always gets a unicast answer |
 | `announceOnStart(boolean)` | true | broadcast I-Am at `start()` |
-| `modelName`, `firmwareRevision`, `applicationSoftwareVersion`, `description`, `location` | short defaults | Device properties, at most 256 characters |
+| `modelName`, `description`, `location` | short defaults | Device properties, at most 256 characters |
+| `firmwareRevision`, `applicationSoftwareVersion` | the library version | Device properties, at most 256 characters |
 | `reexecuteSegmentedReads(boolean)` | false | what a [repeated long read](#repeated-long-reads) gets |
 | `limits(ServerLimits)` | `ServerLimits.defaults()` | below |
 | `callbackExecutor(Executor)` | four library daemon threads | not shut down by `close()` when supplied |
 | `scheduler(ScheduledExecutorService)` | one library daemon thread | not shut down by `close()` when supplied |
 | `threadFactory(ThreadFactory)` | daemon threads named `bacnet-server-<n>` | used for the receive thread, the request workers and library executors |
 | `diagnosticListener(DiagnosticListener)` | `System.Logger` | |
-| `anomalyReports(boolean)` | `false` | log a [report of each protocol anomaly](report-a-protocol-anomaly.md); a node setting: refused with `node(..)` |
+| `anomalyReports(boolean)` | `false` | log a [report of each protocol anomaly](../how-to/report-a-protocol-anomaly.md); a node setting: refused with `node(..)` |
 | `secureConnect(SecureConnect)` | none (BACnet/IP only) | the server's own BACnet/SC node: primary hub, optional failover hub (`failoverHub`), reconnect timers 2..300 s / 2..600 s (defaults 10 s / 600 s). Both hubs are tried in order, the primary again while on the failover |
 | `hub(ScHub)` | none (no hub function) | requires `secureConnect`. `ScHub.builder(...)`: bind address and port, certificate, key and CA files, `maxConnections` (64), `idleClose` (600 s), `connectWait` (10 s), `maxBvlc` (8192). **Failover use:** no setting is needed for a failover hub. It forwards only between its own connections; the server's own node is one of them only while it is connected to this hub, so a failover hub whose node is on the primary hub does not bridge the two networks (`ServerSecureConnectTest`) |
 | `directConnect(ScDirectAccept)` | none (no direct connections accepted) | requires `secureConnect`; independent of `hub`. `ScDirectAccept.builder(bind, port)`: `advertisedUris` (the `wss://` URIs returned to a node that asks for this one through the hub, at most 8, possibly none), `maxConnections` (16, 1..256), `connectWait` (10 s). The listener uses the node's credentials and the server's `peerFilter`; `dc.bsc.bacnet.org` only. The server then advertises "direct connections accepted". Initiating is a `SecureConnect` option (`directConnectInitiate`, `maxDirectConnections`, `directConnectIdleClose`, `directPeer`), off by default |

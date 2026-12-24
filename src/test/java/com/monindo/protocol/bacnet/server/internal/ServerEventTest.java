@@ -13,6 +13,7 @@ import com.monindo.protocol.bacnet.EnrollmentFilter;
 import com.monindo.protocol.bacnet.EnrollmentSummary;
 import com.monindo.protocol.bacnet.ErrorClass;
 import com.monindo.protocol.bacnet.ErrorCode;
+import com.monindo.protocol.bacnet.server.WritePolicy;
 import com.monindo.protocol.bacnet.EventInformation;
 import com.monindo.protocol.bacnet.EventState;
 import com.monindo.protocol.bacnet.EventSummary;
@@ -203,6 +204,55 @@ class ServerEventTest {
     }
 
     @Test
+    @Requirement("REQ-AE-012")
+    void anObjectWithDetectionDisabledKeepsItsInitialValuesAndLeavesTheSummaries() throws Exception {
+        try (LoopbackPair p = start(b -> b.writePolicy(WritePolicy.allowAll())
+                .alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy.allowAll()))) {
+            p.server.setEventState(AV20, EventState.HIGH_LIMIT, T1);
+            PropertyReference detection = PropertyReference.of(PropertyIdentifier.EVENT_DETECTION_ENABLE);
+            await(p.client.writeProperty(ServerLoopbackTest.DEVICE, AV20, detection, new BACnetValue.Bool(false)));
+
+            assertInitialEventValues(p);
+            // The application cannot put an event on an object that detects none.
+            p.server.setEventState(AV20, EventState.FAULT, T1.plusSeconds(1));
+            assertInitialEventValues(p);
+            assertThat(await(p.client.getEventInformation(ServerLoopbackTest.DEVICE)).summaries()).isEmpty();
+            assertThat(await(p.client.getAlarmSummary(ServerLoopbackTest.DEVICE))).isEmpty();
+            assertThat(await(p.client.getEnrollmentSummary(ServerLoopbackTest.DEVICE, EnrollmentFilter.all())))
+                    .extracting(EnrollmentSummary::object).containsExactly(BI20);
+            assertThat(errorOf(p.client.acknowledgeAlarm(ServerLoopbackTest.DEVICE, 1, AV20, EventState.HIGH_LIMIT,
+                    stamp(T1), "operator", stamp(T1.plusSeconds(2)))))
+                    .isEqualTo(new BACnetError(ErrorClass.SERVICES, ErrorCode.INVALID_TIMESTAMP));
+
+            await(p.client.writeProperty(ServerLoopbackTest.DEVICE, AV20, detection, new BACnetValue.Bool(true)));
+            p.server.setEventState(AV20, EventState.HIGH_LIMIT, T1.plusSeconds(3));
+            assertThat(await(p.client.getEventInformation(ServerLoopbackTest.DEVICE)).summaries())
+                    .extracting(EventSummary::object).containsExactly(AV20);
+        }
+    }
+
+    private static void assertInitialEventValues(LoopbackPair p) throws Exception {
+        assertThat(read(p, AV20, PropertyIdentifier.EVENT_STATE))
+                .isEqualTo(new BACnetValue.Enumerated(EventState.NORMAL.value()));
+        assertThat(read(p, AV20, PropertyIdentifier.ACKED_TRANSITIONS))
+                .isEqualTo(new BACnetValue.BitString(true, true, true));
+        assertThat(((BACnetValue.ValueList) read(p, AV20, PropertyIdentifier.EVENT_TIME_STAMPS)).values())
+                .isEqualTo(((BACnetValue.ValueList) read(p, BI20, PropertyIdentifier.EVENT_TIME_STAMPS)).values());
+    }
+
+    @Test
+    @Requirement("REQ-AE-016")
+    void anOffnormalAcknowledgementMatchesAnyOffnormalState() throws Exception {
+        try (LoopbackPair p = start(b -> b.alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy.allowAll()))) {
+            p.server.setEventState(AV20, EventState.HIGH_LIMIT, T1);
+            await(p.client.acknowledgeAlarm(ServerLoopbackTest.DEVICE, 1, AV20, EventState.OFFNORMAL, stamp(T1),
+                    "operator", stamp(T1.plusSeconds(1))));
+            assertThat(read(p, AV20, PropertyIdentifier.ACKED_TRANSITIONS))
+                    .isEqualTo(new BACnetValue.BitString(true, true, true));
+        }
+    }
+
+    @Test
     @Requirement({"REQ-AE-001", "REQ-AE-004", "REQ-AE-005", "REQ-AE-006"})
     void permittedAcknowledgementsAreCheckedAgainstTheTransition() throws Exception {
         List<RemoteAlarmAcknowledgement> seen = new CopyOnWriteArrayList<>();
@@ -250,7 +300,7 @@ class ServerEventTest {
     }
 
     @Test
-    @Requirement({"REQ-AE-001", "REQ-SEG-005"})
+    @Requirement({"REQ-AE-001", "REQ-SEG-005", "REQ-AE-018"})
     void eventInformationIsPagedToWhatTheRequesterCanReceive() throws Exception {
         try (LoopbackPair p = LoopbackPair.start(b -> { }, s -> {
             for (int i = 0; i < 12; i++) {

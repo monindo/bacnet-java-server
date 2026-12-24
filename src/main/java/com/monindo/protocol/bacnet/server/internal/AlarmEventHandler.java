@@ -63,7 +63,7 @@ final class AlarmEventHandler extends ServiceHandler {
                 req.object(), req.stateAcknowledged(), req.timeStamp(), req.source(), req.timeOfAcknowledgment(),
                 requester(source));
         String what = "acknowledge-alarm " + req.object() + " state " + req.stateAcknowledged().value();
-        AlarmAcknowledgementPolicy policy = config.alarmAcknowledgementPolicy();
+        AlarmAcknowledgementPolicy policy = config.access().alarmAcknowledgementPolicy();
         String refused = refusal(policy::permits, request, "alarm-acknowledgement policy",
                 policy == AlarmAcknowledgementPolicy.denyAll(), source, request.requester() != null);
         if (refused != null) {
@@ -80,7 +80,7 @@ final class AlarmEventHandler extends ServiceHandler {
         if (acknowledged) {
             stats.alarmAcknowledgementsAccepted.increment();
             diagnostics.emit(Kind.ALARM_ACK_ACCEPTED, source, what);
-            Consumer<RemoteAlarmAcknowledgement> listener = config.alarmAcknowledgementListener();
+            Consumer<RemoteAlarmAcknowledgement> listener = config.access().alarmAcknowledgementListener();
             if (listener != null) {
                 callback(() -> listener.accept(request));
             }

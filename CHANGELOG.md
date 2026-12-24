@@ -3,6 +3,34 @@
 The changes in each released version of this library, the most recent first. Each version also has a release page on
 GitHub, with how to get the files and how to verify them.
 
+## 0.2.0 - 2026-12-24
+
+- Security: the BACnet/SC hub continues to accept nodes after a peer filter or a thread factory throws. A filter that
+  throws refuses the node.
+- Security: the BACnet/SC hub closes in a bounded time, also when a node does not read. A replaced connection always
+  ends.
+- After a failed accept, the BACnet/SC hub waits up to 1 second before the next one. Before, it kept a processor busy.
+- A request that throws no longer costs a worker, and periodic work continues after a failure. A `CALLBACK_FAILURE`
+  event reports each case.
+- Queued requests continue after the executor of the application fails once. A thread that the application interrupts
+  no longer ends a worker.
+- A late timer no longer ends a segmented request that still receives segments.
+- COV: a value that stays NaN or infinite no longer causes a notification each time.
+- While Event_Detection_Enable is FALSE, the event state stays normal, and the time stamps and Acked_Transitions have
+  their initial values. The summary services do not list the object.
+- While Event_Detection_Enable is FALSE, `setEventState` changes nothing.
+- AcknowledgeAlarm now accepts the generic state `offnormal` for each to-offnormal transition, for example for
+  high-limit.
+- Firmware_Revision and Application_Software_Version are now the library version by default. Before, they were always
+  `0.1.0`.
+- `build()` now refuses the IPv6 address `::` with a clear message. Before, `start()` failed later.
+- New tutorial `docs/tutorials/first-server.md`: give a temperature, see a refused write, then permit writes to one
+  valve.
+- The compatibility page now gives the version of the code for each section. The tests ran again on 2026-12-24 with
+  version 0.2.0, and the results did not change.
+- The pages of `docs/bacnet/` are now in `docs/tutorials/`, `docs/how-to/`, `docs/reference/` and `docs/explanation/`.
+  Links to the old paths no longer work.
+
 ## 0.1.4 - 2026-12-21
 
 - New `EdeImport`: it makes the objects of one device, or of each device behind a gateway, from an EDE file set. New

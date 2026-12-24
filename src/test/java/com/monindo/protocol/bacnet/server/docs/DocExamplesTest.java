@@ -38,7 +38,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * The example of docs/bacnet/api.md, kept here so that the compiler checks it. The method is never run (it binds a
+ * The example of docs/reference/api-overview.md, kept here so that the compiler checks it. The method is never run (it binds a
  * real interface); the test only checks that the example's key lines are still in the document.
  */
 class DocExamplesTest {
@@ -111,7 +111,7 @@ class DocExamplesTest {
 
     @Test
     void exampleIsStillInTheDocument() throws Exception {
-        String api = Files.readString(Kb.basedir().resolve("docs/bacnet/api.md"), StandardCharsets.UTF_8);
+        String api = Files.readString(Kb.basedir().resolve("docs/reference/api-overview.md"), StandardCharsets.UTF_8);
         assertThat(api).contains(".writePolicy(WritePolicy.fromAddresses(Set.of(supervisor)))")
                 .contains(".writeListener(w -> plc.apply(w.object(), w.value()))")
                 .contains("server.addObject(LocalObject.analogInput(1, \"Outside air\").units(62).covIncrement(0.5f).build());")
@@ -133,7 +133,7 @@ class DocExamplesTest {
     }
 
     /**
-     * The examples of docs/bacnet/load-objects-from-an-ede-file.md, in the order of the page. The method is never run
+     * The examples of docs/how-to/load-objects-from-an-ede-file.md, in the order of the page. The method is never run
      * (it binds a documentation address); {@link #edeGuideIsCompiled()} checks that each code line of the page is here.
      */
     @SuppressWarnings({"unused", "resource"})
@@ -194,7 +194,7 @@ class DocExamplesTest {
      */
     @Test
     void edeGuideIsCompiled() throws Exception {
-        String guide = Files.readString(Kb.basedir().resolve("docs/bacnet/load-objects-from-an-ede-file.md"),
+        String guide = Files.readString(Kb.basedir().resolve("docs/how-to/load-objects-from-an-ede-file.md"),
                 StandardCharsets.UTF_8);
         String source = Files.readString(Kb.basedir()
                 .resolve("src/test/java/com/monindo/protocol/bacnet/server/docs/DocExamplesTest.java"),

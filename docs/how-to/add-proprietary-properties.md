@@ -1,4 +1,4 @@
-# How to add proprietary properties and objects
+# Add proprietary properties and objects
 
 Use this guide to publish data that the standard object types do not have. The server serves it to any client with
 ReadProperty, ReadPropertyMultiple and SubscribeCOVProperty.

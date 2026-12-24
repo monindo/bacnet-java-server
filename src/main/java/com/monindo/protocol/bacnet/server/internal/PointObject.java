@@ -11,6 +11,7 @@ import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.PropertyIdentifier;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -391,10 +392,10 @@ final class PointObject implements ServedObject {
      * Sets Event_State: a change records the transition's time stamp and clears its acknowledged bit when the object's
      * event reporting requires an acknowledgement of it.
      *
-     * @return {@code false} when the state did not change
+     * @return {@code false} when the state did not change, or Event_Detection_Enable is FALSE
      */
     boolean setEventState(EventState state, LocalDateTime time) {
-        if (state.equals(eventState)) {
+        if (!eventDetectionEnable || state.equals(eventState)) {
             return false;
         }
         int t = transition(state);
@@ -407,6 +408,25 @@ final class PointObject implements ServedObject {
             offnormalState = state;
         }
         return true;
+    }
+
+    /** Whether Event_Detection_Enable is TRUE: only then does the object detect and summarise events. */
+    boolean detectsEvents() {
+        return eventDetectionEnable;
+    }
+
+    /**
+     * Puts Event_State, the time stamps and Acked_Transitions back to their initial values. This is not a transition.
+     *
+     * @return {@code true} when Event_State changed
+     */
+    private boolean resetEvents() {
+        boolean changed = !eventState.equals(EventState.NORMAL);
+        eventState = EventState.NORMAL;
+        offnormalState = null;
+        Arrays.fill(acked, true);
+        Arrays.fill(eventTimeStamps, ServerValues.UNSPECIFIED_STAMP);
+        return changed;
     }
 
     /** Whether the object carries the out-of-range algorithm. */
@@ -488,7 +508,7 @@ final class PointObject implements ServedObject {
             }
             eventDetectionEnable = b.value();
             clearPending();
-            return !b.value() && !eventState.equals(EventState.NORMAL) && setEventState(EventState.NORMAL, now);
+            return !eventDetectionEnable && resetEvents();
         }
         if (p.equals(PropertyIdentifier.LIMIT_ENABLE)) {
             if (!(value instanceof BACnetValue.BitString bits)) {
@@ -547,8 +567,8 @@ final class PointObject implements ServedObject {
     }
 
     /**
-     * AcknowledgeAlarm: the state acknowledged must be the one of the transition's last occurrence, and the time stamp
-     * the one recorded for it.
+     * AcknowledgeAlarm: the state acknowledged must be the one of the transition's last occurrence (for a to-offnormal
+     * transition, {@code offnormal} stands for any of them), and the time stamp the one recorded for it.
      *
      * @return {@code true} when the transition was unacknowledged and now is acknowledged, {@code false} when it
      *         already was
@@ -561,7 +581,7 @@ final class PointObject implements ServedObject {
         if (recorded.equals(ServerValues.UNSPECIFIED_STAMP) || !recorded.equals(timeStamp)) {
             throw new PropertyException(ErrorClass.SERVICES, ErrorCode.INVALID_TIMESTAMP);
         }
-        if (t == TO_OFFNORMAL && !state.equals(offnormalState)) {
+        if (t == TO_OFFNORMAL && !state.equals(EventState.OFFNORMAL) && !state.equals(offnormalState)) {
             throw new PropertyException(ErrorClass.SERVICES, ErrorCode.INVALID_EVENT_STATE);
         }
         if (acked[t]) {

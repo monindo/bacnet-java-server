@@ -14,6 +14,7 @@ import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.client.CovNotification;
 import com.monindo.protocol.bacnet.client.CovOptions;
 import com.monindo.protocol.bacnet.client.DiscoveredDevice;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.node.BACnetNode;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.server.DeviceControlPolicy;
@@ -87,11 +88,8 @@ class SharedNodeTest {
 
     @BeforeEach
     void startBoth() throws Exception {
-        int portA = ServerLoopbackTest.freePort();
-        int portB;
-        do {
-            portB = ServerLoopbackTest.freePort();
-        } while (portB == portA);
+        int portA = TestPorts.udp();
+        int portB = TestPorts.udp();
         a = new Application(1001, portA, portB);
         b = new Application(1002, portB, portA);
         a.start();

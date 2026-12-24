@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.monindo.protocol.bacnet.diagnostics.DiagnosticEvent;
 import com.monindo.protocol.bacnet.kb.Requirement;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.server.LocalObject;
 import com.monindo.protocol.bacnet.server.WritePolicy;
@@ -66,7 +67,7 @@ class RoutedRequesterTest {
 
     private BACnetServer server(WritePolicy policy, Predicate<InetSocketAddress> filter) throws Exception {
         BACnetServer.Builder b = BACnetServer.builder().device(3001, "plain").vendor(999, "bacnet-server tests")
-                .bindAddress(LOOPBACK).port(ServerLoopbackTest.freePort()).writePolicy(policy).announceOnStart(false)
+                .bindAddress(LOOPBACK).port(TestPorts.udp()).writePolicy(policy).announceOnStart(false)
                 .diagnosticListener(events::add);
         if (filter != null) {
             b.peerFilter(filter);

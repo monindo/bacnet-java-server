@@ -12,8 +12,8 @@ class DocsConsistencyTest {
     static final List<String> MANDATORY = List.of(
             "README.md", "AGENTS.md", "NOTICE", "LICENSE", "docs/README.md", "internal/README.md",
             "internal/bacnet/knowledge-base-consumption.md", "internal/bacnet/requirement-status.csv",
-            "internal/bacnet/requirements-coverage.md", "internal/bacnet/feature-matrix.md", "docs/bacnet/architecture.md",
-            "docs/bacnet/api.md", "docs/bacnet/configuration.md", "internal/bacnet/building.md",
+            "internal/bacnet/requirements-coverage.md", "internal/bacnet/feature-matrix.md", "docs/explanation/architecture.md",
+            "docs/reference/api-overview.md", "docs/reference/configuration.md", "internal/bacnet/building.md",
             "internal/security/SECURITY_REQUIREMENTS.md", "internal/security/SECURITY_SCOPE.md",
             "internal/security/SECURITY_ARCHITECTURE.md", "internal/security/THREAT_MODEL.md",
             "internal/security/TRUST_BOUNDARIES.md", "internal/security/ATTACK_SURFACE.md",

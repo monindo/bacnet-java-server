@@ -13,6 +13,7 @@ import com.monindo.protocol.bacnet.ReinitializedState;
 import com.monindo.protocol.bacnet.SecureConnect;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.kb.Requirement;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.sctest.TestPki;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.server.DeviceControlPolicy;
@@ -25,7 +26,6 @@ import com.monindo.protocol.bacnet.server.ScPortStore;
 import com.monindo.protocol.bacnet.server.WritePolicy;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -131,12 +131,6 @@ class ServerNetworkPortWriteTest {
         }
     }
 
-    private static int freeTcpPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return s.getLocalPort();
-        }
-    }
-
     private static SecureConnect.Builder node(int port, String cert) {
         TestPki.Identity i = PKI.valid(cert);
         return SecureConnect.builder(URI.create("wss://127.0.0.1:" + port), UUID.randomUUID())
@@ -152,7 +146,7 @@ class ServerNetworkPortWriteTest {
     }
 
     private void start(boolean permissive) throws Exception {
-        int port = freeTcpPort();
+        int port = TestPorts.tcp();
         TestPki.Identity hubId = PKI.valid("hub");
         BACnetServer.Builder b = BACnetServer.builder().device(ServerLoopbackTest.INSTANCE, "SC server")
                 .vendor(999, "tests").secureConnect(node(port, "device").build())

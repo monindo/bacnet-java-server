@@ -1,4 +1,4 @@
-# How to run the server and a client on one port
+# Run the server and a client on one port
 
 A server and a client cannot both bind UDP port 47808. Use this guide to give them one node.
 
@@ -51,5 +51,5 @@ when the server closes.
 
 ## Related
 
-- [Configuration reference](configuration.md)
-- [API](api.md)
+- [Configuration reference](../reference/configuration.md)
+- [API](../reference/api-overview.md)

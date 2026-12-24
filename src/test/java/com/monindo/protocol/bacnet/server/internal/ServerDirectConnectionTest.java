@@ -10,6 +10,7 @@ import com.monindo.protocol.bacnet.SecureConnect;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.client.DiscoveredDevice;
 import com.monindo.protocol.bacnet.kb.Requirement;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.sctest.TestPki;
 import com.monindo.protocol.bacnet.sctest.TestScHub;
 import com.monindo.protocol.bacnet.server.BACnetServer;
@@ -68,12 +69,6 @@ class ServerDirectConnectionTest {
     private <T extends AutoCloseable> T track(T t) {
         extras.add(t);
         return t;
-    }
-
-    private static int freeTcpPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return s.getLocalPort();
-        }
     }
 
     private static SecureConnect.Builder node(int hubPort, String cert) {
@@ -137,7 +132,7 @@ class ServerDirectConnectionTest {
     @Requirement({"REQ-SC-028", "REQ-SC-029", "REQ-SC-030", "REQ-SC-032"})
     void aClientIsResolvedThroughTheHubThenReadsTheServerDirectlyEvenWithTheHubGone() throws Exception {
         TestScHub hub = hub();
-        int directPort = freeTcpPort();
+        int directPort = TestPorts.tcp();
         server = startServer(hub.port(), accept(directPort), b -> { });
         client = startClient(hub.port());
         List<DiscoveredDevice> found = await(client.discover(Duration.ofMillis(800)));
@@ -197,7 +192,7 @@ class ServerDirectConnectionTest {
     @Requirement("REQ-SC-028")
     void theDirectListenerAcceptsTheDirectSubprotocolOnlyAndTheHubOneIsRefused() throws Exception {
         TestScHub hub = hub();
-        int directPort = freeTcpPort();
+        int directPort = TestPorts.tcp();
         server = startServer(hub.port(), accept(directPort), b -> { });
 
         SSLSocket wrong = connectTls(directPort);
@@ -215,7 +210,7 @@ class ServerDirectConnectionTest {
     @Requirement("REQ-SC-028")
     void thePeerFilterAppliesToDirectConnectionsBeforeTheTlsHandshake() throws Exception {
         TestScHub hub = hub();
-        int directPort = freeTcpPort();
+        int directPort = TestPorts.tcp();
         server = startServer(hub.port(), accept(directPort), b -> b.peerFilter(peer -> false));
         assertThatThrownBy(() -> connectTls(directPort)).isInstanceOf(IOException.class);
     }

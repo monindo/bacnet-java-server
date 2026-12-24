@@ -19,6 +19,7 @@ import com.monindo.protocol.bacnet.client.CovOptions;
 import com.monindo.protocol.bacnet.client.DiscoveredDevice;
 import com.monindo.protocol.bacnet.diagnostics.DiagnosticEvent;
 import com.monindo.protocol.bacnet.kb.Requirement;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.node.BACnetNode;
 import com.monindo.protocol.bacnet.node.VirtualNetwork;
 import com.monindo.protocol.bacnet.server.BACnetServer;
@@ -66,11 +67,8 @@ class VirtualGatewayTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        int clientPort = ServerLoopbackTest.freePort();
-        int gatewayPort;
-        do {
-            gatewayPort = ServerLoopbackTest.freePort();
-        } while (gatewayPort == clientPort);
+        int clientPort = TestPorts.udp();
+        int gatewayPort = TestPorts.udp();
         network = VirtualNetwork.builder(2001).build();
         gatewayNode = BACnetNode.builder().bindAddress(LOOPBACK).port(gatewayPort).broadcastAddress(LOOPBACK)
                 .broadcastPort(clientPort).networkNumber(100).routeTo(network)

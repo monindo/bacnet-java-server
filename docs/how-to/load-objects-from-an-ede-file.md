@@ -1,4 +1,4 @@
-# How to load the objects of a device from an EDE file
+# Load the objects of a device from an EDE file
 
 Use this guide when an EDE file set describes the objects that a server must publish. Examples: a stand-in for a
 device that is not installed yet, a test bench, or the copy of a site from a set that a client collected.

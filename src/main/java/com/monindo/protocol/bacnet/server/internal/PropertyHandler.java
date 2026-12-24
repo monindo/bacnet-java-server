@@ -145,12 +145,12 @@ final class PropertyHandler extends ServiceHandler {
         Priority priority = req.priority() >= 1 && req.priority() <= 16 ? Priority.of((int) req.priority()) : null;
         RemoteWrite w = new RemoteWrite(Instant.now(), source, object, req.reference(), req.value(), priority,
                 requester(source));
-        WritePolicy policy = config.writePolicy();
+        WritePolicy policy = config.access().writePolicy();
         String refused = refusal(policy::permits, w, "write policy", policy == WritePolicy.denyAll(), source,
                 w.requester() != null);
         String what = object + " " + req.reference().property().name()
                 + (priority != null ? " @" + priority.level() : "");
-        WriteHandler handler = config.writeHandler();
+        WriteHandler handler = config.access().writeHandler();
         BACnetError error = refused == null && handler != null ? handled(handler, w, req.priority(), what) : null;
         return new Checked(w, req.priority(), what, refused, error);
     }
@@ -220,7 +220,7 @@ final class PropertyHandler extends ServiceHandler {
     private void accepted(Checked checked) {
         stats.writesAccepted.increment();
         diagnostics.emit(Kind.WRITE_ACCEPTED, checked.write().peer(), checked.what());
-        Consumer<RemoteWrite> listener = config.writeListener();
+        Consumer<RemoteWrite> listener = config.access().writeListener();
         if (listener != null) {
             callback(() -> listener.accept(checked.write()));
         }

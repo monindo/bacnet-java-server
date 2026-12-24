@@ -11,7 +11,7 @@ You need:
 - a computer with Java 21 or later and `curl`, for the simulator;
 - a second computer, or a virtual machine, on the same network, with the command-line tools of the open-source BACnet
   Stack project: `bacwi`, `bacrp` and `bacwp`;
-- a test network. Do not do this tutorial on a plant network: see [Security of the simulator](simulator-security.md).
+- a test network. Do not do this tutorial on a plant network: see [Security of the simulator](../explanation/simulator-security.md).
 
 In this tutorial, the simulator computer has the address `192.0.2.30`, and the client computer has the address
 `192.0.2.10`. Use the addresses of your computers.
@@ -178,7 +178,7 @@ accepted writes, use `--state-dir`.
 ## Next steps
 
 - Publish every device of a set behind one gateway, change the inputs with a generator, or keep the writes across
-  restarts: see [Simulator options](simulator-options.md).
-- Understand what the simulator protects: see [Security of the simulator](simulator-security.md).
+  restarts: see [Simulator options](../reference/simulator-options.md).
+- Understand what the simulator protects: see [Security of the simulator](../explanation/simulator-security.md).
 - Load the objects of an EDE set in your own Java server: see
-  [Load the objects of a device from an EDE file](load-objects-from-an-ede-file.md).
+  [Load the objects of a device from an EDE file](../how-to/load-objects-from-an-ede-file.md).

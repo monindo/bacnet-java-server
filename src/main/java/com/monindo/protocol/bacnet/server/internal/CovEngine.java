@@ -375,10 +375,13 @@ final class CovEngine {
         BACnetValue last = s.lastValue;
         BACnetValue now = snap.value();
         if (last instanceof BACnetValue.Real a && now instanceof BACnetValue.Real b) {
-            float increment = s.covIncrement != null ? s.covIncrement : snap.covIncrement();
-            float delta = Math.abs(b.value() - a.value());
-            return increment <= 0 ? Float.compare(a.value(), b.value()) != 0 : !(delta < increment);
+            return beyond(a.value(), b.value(), s.covIncrement != null ? s.covIncrement : snap.covIncrement());
         }
         return !Objects.equals(last, now);
+    }
+
+    /** Whether a REAL changed by the increment. A value that stays NaN or infinite did not change. */
+    static boolean beyond(float last, float now, float increment) {
+        return Float.compare(last, now) != 0 && (increment <= 0 || !(Math.abs(now - last) < increment));
     }
 }

@@ -4,7 +4,7 @@
 
     <groupId>com.monindo.protocol</groupId>
     <artifactId>bacnet-server</artifactId>
-    <version>0.1.4</version>
+    <version>0.2.0</version>
     <packaging>jar</packaging>
 
     <name>bacnet-server</name>
@@ -31,7 +31,7 @@
         <connection>scm:git:https://github.com/monindo/bacnet-java-server.git</connection>
         <developerConnection>scm:git:https://github.com/monindo/bacnet-java-server.git</developerConnection>
         <url>https://github.com/monindo/bacnet-java-server</url>
-        <tag>v0.1.4</tag>
+        <tag>v0.2.0</tag>
     </scm>
 
     <properties>
@@ -40,15 +40,18 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <!-- Reproducible builds: fixed entry timestamps in the JAR. -->
-        <project.build.outputTimestamp>2026-12-21T20:06:54Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-24T23:06:08Z</project.build.outputTimestamp>
 
         <!-- Knowledge base used by the KB-backed tests (internal/bacnet/knowledge-base-consumption.md). -->
         <bacnet.kb.dir>${project.basedir}/../bacnet-specs/knowledge-base</bacnet.kb.dir>
         <bacnet.kb.optional>false</bacnet.kb.optional>
+        <!-- Profile "interop" only: the suites to run, with commas (empty: all), and the name of the run. -->
+        <interop.suites />
+        <interop.runId />
 
         <!-- Sibling modules (build order: bacnet-common, bacnet-client, bacnet-server). -->
-        <bacnet-common.version>0.1.4</bacnet-common.version>
-        <bacnet-client.version>0.1.4</bacnet-client.version>
+        <bacnet-common.version>0.2.0</bacnet-common.version>
+        <bacnet-client.version>0.2.0</bacnet-client.version>
         <!-- Test dependencies (test scope only). -->
         <junit.version>6.0.3</junit.version>
         <assertj.version>3.27.7</assertj.version>
@@ -520,6 +523,63 @@
                                 <goals>
                                     <goal>jar</goal>
                                 </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!-- mvn verify -Pinterop : the server against third-party clients and test tools in the private test lab. Needs
+             Docker and Python 3. -->
+        <profile>
+            <id>interop</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-enforcer-plugin</artifactId>
+                        <version>${maven-enforcer-plugin.version}</version>
+                        <executions>
+                            <execution>
+                                <id>interop-lab</id>
+                                <goals>
+                                    <goal>enforce</goal>
+                                </goals>
+                                <configuration>
+                                    <rules>
+                                        <requireFilesExist>
+                                            <message>The interop profile needs the private test lab. It is not part of this source release: build without -Pinterop.</message>
+                                            <files>
+                                                <file>${project.basedir}/internal/bacnet/interop-baseline.csv</file>
+                                            </files>
+                                        </requireFilesExist>
+                                    </rules>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <version>${exec-maven-plugin.version}</version>
+                        <executions>
+                            <execution>
+                                <id>server-interop</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                                <configuration>
+                                    <executable>python3</executable>
+                                    <arguments>
+                                        <argument>-I</argument>
+                                        <argument>${project.basedir}/../bacnet-specs/lab/runner/run_server_interop.py</argument>
+                                        <argument>--baseline</argument>
+                                        <argument>${project.basedir}/internal/bacnet/interop-baseline.csv</argument>
+                                        <argument>--suite=${interop.suites}</argument>
+                                        <argument>--run-id=${interop.runId}</argument>
+                                    </arguments>
+                                </configuration>
                             </execution>
                         </executions>
                     </plugin>

@@ -84,7 +84,7 @@ final class ObjectManagementHandler extends ServiceHandler {
 
     /** Why the object-management policy refuses {@code request}, or {@code null}. */
     private String refusal(RemoteObjectManagement request) {
-        ObjectManagementPolicy policy = config.objectManagementPolicy();
+        ObjectManagementPolicy policy = config.access().objectManagementPolicy();
         return refusal(policy::permits, request, "object-management policy",
                 policy == ObjectManagementPolicy.denyAll(), request.peer(), request.requester() != null);
     }
@@ -99,7 +99,7 @@ final class ObjectManagementHandler extends ServiceHandler {
         BACnetAddress source = request.peer();
         stats.objectManagementAccepted.increment();
         diagnostics.emit(Kind.OBJECT_MANAGEMENT_ACCEPTED, source, what + " -> " + created);
-        Consumer<RemoteObjectManagement> listener = config.objectManagementListener();
+        Consumer<RemoteObjectManagement> listener = config.access().objectManagementListener();
         if (listener != null) {
             RemoteObjectManagement.Create done = new RemoteObjectManagement.Create(request.time(), source,
                     request.type(), created, values, request.requester());
@@ -148,7 +148,7 @@ final class ObjectManagementHandler extends ServiceHandler {
         BACnetAddress source = request.peer();
         stats.objectManagementAccepted.increment();
         diagnostics.emit(Kind.OBJECT_MANAGEMENT_ACCEPTED, source, what);
-        Consumer<RemoteObjectManagement> listener = config.objectManagementListener();
+        Consumer<RemoteObjectManagement> listener = config.access().objectManagementListener();
         if (listener != null) {
             callback(() -> listener.accept(request));
         }

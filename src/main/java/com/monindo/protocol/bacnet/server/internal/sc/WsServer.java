@@ -1,6 +1,7 @@
 package com.monindo.protocol.bacnet.server.internal.sc;
 
 import com.monindo.protocol.bacnet.ErrorCode;
+import com.monindo.protocol.bacnet.transport.sc.ScSockets;
 import com.monindo.protocol.bacnet.transport.sc.ScTls;
 import com.monindo.protocol.bacnet.transport.sc.WsConnection;
 import com.monindo.protocol.bacnet.transport.sc.WsHandshake;
@@ -11,7 +12,9 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
@@ -52,6 +55,8 @@ final class WsServer implements AutoCloseable {
     private final AtomicInteger refused = new AtomicInteger();
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
+    /** Counted down by {@link #close()}: ends the wait after a failed accept. */
+    private final CountDownLatch closing = new CountDownLatch(1);
 
     WsServer(SSLContext tls, InetAddress bind, int port, int maxConnections, int maxMessage, int handshakeMillis,
              Predicate<InetSocketAddress> peerFilter, ThreadFactory threads, String subprotocol, Handler handler)
@@ -104,32 +109,73 @@ final class WsServer implements AutoCloseable {
     }
 
     private void acceptLoop() {
+        int failures = 0;
         while (!closed) {
-            Socket s;
             try {
-                s = listener.accept();
+                Socket s = listener.accept();
+                failures = 0;
+                accepted(s);
             } catch (IOException e) {
-                if (closed) {
+                // a failed accept (for example out of descriptors) must not end the hub, nor keep a processor busy
+                if (closedWithin(retryDelayMillis(++failures))) {
                     return;
                 }
-                continue; // a failed accept (for example out of descriptors) must not end the hub
             }
-            InetSocketAddress peer = (InetSocketAddress) s.getRemoteSocketAddress();
-            if (active.get() >= maxConnections || (peerFilter != null && !peerFilter.test(peer))) {
-                refused.incrementAndGet();
-                closeQuietly(s);
-                continue;
-            }
-            active.incrementAndGet();
-            sockets.add(s);
-            Thread t = threads.newThread(() -> run((SSLSocket) s, peer));
+        }
+    }
+
+    /** The wait after {@code failures} failed accepts in a row: from 10 ms, doubled each time, to 1 s. */
+    static long retryDelayMillis(int failures) {
+        return Math.min(1_000, 10L << Math.min(Math.max(failures - 1, 0), 7));
+    }
+
+    /** Waits; {@code true} as soon as the server is closed. */
+    private boolean closedWithin(long millis) {
+        try {
+            return closing.await(millis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            return closed; // only close() ends the accept loop
+        }
+    }
+
+    /** Starts the thread of one connection. Whatever fails here ends this connection only. */
+    private void accepted(Socket s) {
+        InetSocketAddress peer = (InetSocketAddress) s.getRemoteSocketAddress();
+        if (peer == null || active.get() >= maxConnections || !permitted(peer)) {
+            refused.incrementAndGet();
+            ScSockets.closeQuietly(s);
+            return;
+        }
+        active.incrementAndGet();
+        sockets.add(s);
+        // close() may have gone over the sockets already
+        if (closed || !start(threads, () -> run((SSLSocket) s, peer))) {
+            active.decrementAndGet();
+            sockets.remove(s);
+            ScSockets.closeQuietly(s);
+        }
+    }
+
+    /** The peer filter is application code: one that throws refuses the peer. */
+    private boolean permitted(InetSocketAddress peer) {
+        try {
+            return peerFilter == null || peerFilter.test(peer);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Starts a thread; {@code false} when the factory or the system gives none. */
+    static boolean start(ThreadFactory threads, Runnable task) {
+        try {
+            Thread t = threads.newThread(task);
             if (t == null) {
-                active.decrementAndGet();
-                sockets.remove(s);
-                closeQuietly(s);
-                continue;
+                return false;
             }
             t.start();
+            return true;
+        } catch (RuntimeException | OutOfMemoryError e) { // the error is "unable to create native thread"
+            return false;
         }
     }
 
@@ -155,7 +201,7 @@ final class WsServer implements AutoCloseable {
         } finally {
             sockets.remove(s);
             active.decrementAndGet();
-            closeQuietly(s);
+            ScSockets.closeQuietly(s);
         }
     }
 
@@ -166,24 +212,17 @@ final class WsServer implements AutoCloseable {
         }
     }
 
-    private static void closeQuietly(Socket s) {
-        try {
-            s.close();
-        } catch (IOException e) {
-            // closed
-        }
-    }
-
     @Override
     public void close() {
         closed = true;
+        closing.countDown();
         try {
             listener.close();
         } catch (IOException e) {
             // closed
         }
         for (Socket s : sockets) {
-            closeQuietly(s);
+            ScSockets.closeQuietly(s);
         }
     }
 }

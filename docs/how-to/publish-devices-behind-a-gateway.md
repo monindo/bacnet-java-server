@@ -1,4 +1,4 @@
-# How to publish several devices behind one gateway
+# Publish several devices behind one gateway
 
 Use this guide when one application shows several devices as BACnet devices, for example the devices of another
 protocol. Each device gets its own Device object, objects and policies. BACnet clients reach the devices through a
@@ -90,7 +90,7 @@ The MAC of the device is free again. Other devices continue to run.
    - `WRITE_DENIED` or another `*_DENIED` event: the client got an error. The end of the detail names the cause.
    - `PEER_REFUSED`: the peer filter of the device dropped the request. The client got no answer.
    - `ROUTING_DISCARD`, on the gateway: the router discarded the message. The client got no answer.
-4. Read the detail of the event. The causes are listed in [the API page](api.md#why-a-request-is-refused).
+4. Read the detail of the event. The causes are listed in [the API page](../reference/api-overview.md#why-a-request-is-refused).
 5. If you find no event and the client gets no answer, check the counters. `statistics().datagramsDropped()` counts
    also the broadcasts that a peer filter drops, and the messages after the first event of a minute.
 

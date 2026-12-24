@@ -47,7 +47,7 @@ final class DatabasePort {
     /** Adds the port and its files to the database when the server has a Network Port. */
     DatabasePort(ObjectDatabase db, ServerConfig config) {
         this.db = db;
-        ScNetworkPort np = config.networkPort();
+        ScNetworkPort np = config.sc().networkPort();
         this.port = np == null ? null : create(np);
     }
 
@@ -188,7 +188,7 @@ final class DatabasePort {
             }
         }
         // no active certificate: a local matter, but globally unique (12.56.Y26)
-        return new X500Principal("CN=" + db.config.secureConnect().deviceUuid());
+        return new X500Principal("CN=" + db.config.sc().secureConnect().deviceUuid());
     }
 
     /**

@@ -3,6 +3,7 @@ package com.monindo.protocol.bacnet.server;
 import java.util.function.Function;
 import java.util.Optional;
 import com.monindo.protocol.bacnet.server.internal.ServiceHandlers;
+import com.monindo.protocol.bacnet.support.AnomalyReports;
 import com.monindo.protocol.bacnet.type.WhoAmIRequest;
 import com.monindo.protocol.bacnet.type.YouAreRequest;
 import com.monindo.protocol.bacnet.type.WriteGroupRequest;
@@ -401,6 +402,9 @@ public interface BACnetServer extends AutoCloseable {
      * The server sends no event notification. An analog object built with {@link LocalObject.OutOfRange} sets its own
      * Event_State from Present_Value; this call still forces it (the algorithm resumes at the next evaluation).
      *
+     * <p>While Event_Detection_Enable of the object is FALSE (a peer can write it when the {@link WritePolicy} permits
+     * it), the call changes nothing: Event_State stays normal.
+     *
      * @param object the object
      * @param state  the new event state
      * @param time   when the transition occurred
@@ -426,12 +430,13 @@ public interface BACnetServer extends AutoCloseable {
         private int vendorId = -1;
         private String vendorName;
         private String modelName = "bacnet-server";
-        private String firmwareRevision = "0.1.0";
-        private String applicationSoftwareVersion = "0.1.0";
+        private String firmwareRevision = AnomalyReports.version(BACnetServer.class);
+        private String applicationSoftwareVersion = AnomalyReports.version(BACnetServer.class);
         private String description;
         private String location;
         private String bindAddress; // IP literal: InetAddress is not final, SpotBugs EI_EXPOSE_REP2
         private boolean bindAll;
+        private boolean bindWildcard;
         private int port = BACnetAddress.DEFAULT_PORT;
         private String broadcastAddress; // IP literal
         private String multicastGroup; // IP literal
@@ -562,7 +567,7 @@ public interface BACnetServer extends AutoCloseable {
         }
 
         /**
-         * The Firmware_Revision of the Device object.
+         * The Firmware_Revision of the Device object. By default, the version of this library.
          *
          * @param revision the revision
          * @return this builder
@@ -575,7 +580,7 @@ public interface BACnetServer extends AutoCloseable {
         }
 
         /**
-         * The Application_Software_Version of the Device object.
+         * The Application_Software_Version of the Device object. By default, the version of this library.
          *
          * @param version the version
          * @return this builder
@@ -626,6 +631,7 @@ public interface BACnetServer extends AutoCloseable {
             nodeOptions.add("bindAddress");
             Objects.requireNonNull(address, "address");
             this.bindAddress = address.getHostAddress();
+            this.bindWildcard = address.isAnyLocalAddress();
             this.bindAll = false;
             return this;
         }
@@ -638,6 +644,7 @@ public interface BACnetServer extends AutoCloseable {
         public Builder bindAllInterfaces() {
             nodeOptions.add("bindAllInterfaces");
             this.bindAddress = null;
+            this.bindWildcard = false;
             this.bindAll = true;
             return this;
         }
@@ -1275,7 +1282,8 @@ public interface BACnetServer extends AutoCloseable {
          * Builds the server (not started).
          *
          * @return the server
-         * @throws IllegalStateException if the device, the vendor or the bind address was not chosen
+         * @throws IllegalStateException if the device, the vendor or the bind address was not chosen, or if two options
+         *                               do not apply together, for example BACnet/IPv6 with the address {@code ::}
          */
         public BACnetServer build() {
             SecureConnect secure = secureConnect;
@@ -1314,27 +1322,34 @@ public interface BACnetServer extends AutoCloseable {
             }
             boolean ipv6 = bindAddress != null && bindAddress.indexOf(':') >= 0;
             if (node == null) {
-                if (ipv6 && (broadcastAddress != null || broadcastPort > 0)) {
-                    throw new IllegalStateException("BACnet/IPv6 has a multicastGroup(..), not a broadcast one");
+                if (ipv6 && (bindWildcard || broadcastAddress != null || broadcastPort > 0)) {
+                    throw new IllegalStateException(
+                            "BACnet/IPv6 needs one bindAddress(..), and has a multicastGroup(..), not a broadcast one");
                 }
                 if (!ipv6 && multicastGroup != null) {
                     throw new IllegalStateException("multicastGroup(..) needs an IPv6 bindAddress(..)");
                 }
             }
-            ServerConfig config = new ServerConfig(deviceInstance, deviceName, vendorId, vendorName, modelName,
-                    firmwareRevision, applicationSoftwareVersion, description, location, bindAddress, port,
-                    ipv6 && node == null ? multicastGroup : broadcastAddress, broadcastPort > 0 ? broadcastPort : (port == 0 ? BACnetAddress.DEFAULT_PORT : port),
-                    apduTimeout, retries, segmentTimeout != null ? segmentTimeout : apduTimeout, writePolicy,
-                    writeHandler, writeListener, peerFilter, iAmReply, announceOnStart, limits, callbackExecutor, scheduler,
-                    threadFactory, diagnosticListener, deviceControlPolicy, reinitializeHandler, timeSyncListener,
-                    objectManagementPolicy, objectManagementListener, fileWritePolicy, fileWriteListener,
-                    alarmAcknowledgementPolicy, alarmAcknowledgementListener, secure, hub, directAccept,
-                    networkPort, node, List.copyOf(deviceProperties),
-                    new ServiceHandlers(listElementPolicy, privateTransferHandler, textMessageHandler,
-                            lifeSafetyHandler, writeGroupListener, acceptNonStandardWriteGroup, youAreListener,
-                            whoAmIListener, auditNotificationHandler,
-                            auditLogQueryHandler, authRequestHandler), Optional.ofNullable(stateStore),
-                    reexecuteSegmentedReads, anomalyReports);
+            DeviceIdentity identity = new DeviceIdentity(deviceInstance, deviceName, vendorId, vendorName, modelName,
+                    firmwareRevision, applicationSoftwareVersion, description, location);
+            NodeSettings.Network network = new NodeSettings.Network(bindAddress, port, broadcastAddress,
+                    broadcastPort > 0 ? broadcastPort : (port == 0 ? BACnetAddress.DEFAULT_PORT : port), multicastGroup);
+            NodeSettings.Timers timers = new NodeSettings.Timers(apduTimeout, retries,
+                    segmentTimeout != null ? segmentTimeout : apduTimeout);
+            NodeSettings.Execution execution = new NodeSettings.Execution(callbackExecutor, scheduler, threadFactory,
+                    diagnosticListener, anomalyReports);
+            ServerConfig.Access access = new ServerConfig.Access(writePolicy, writeHandler, writeListener,
+                    deviceControlPolicy, reinitializeHandler, timeSyncListener, objectManagementPolicy,
+                    objectManagementListener, fileWritePolicy, fileWriteListener, alarmAcknowledgementPolicy,
+                    alarmAcknowledgementListener);
+            ServiceHandlers handlers = new ServiceHandlers(listElementPolicy, privateTransferHandler,
+                    textMessageHandler, lifeSafetyHandler, writeGroupListener, acceptNonStandardWriteGroup,
+                    youAreListener, whoAmIListener, auditNotificationHandler, auditLogQueryHandler,
+                    authRequestHandler);
+            ServerConfig config = new ServerConfig(identity, network, timers, execution, access,
+                    new ServerConfig.BacnetSc(secure, hub, directAccept, networkPort), peerFilter, iAmReply,
+                    announceOnStart, limits, node, List.copyOf(deviceProperties), handlers,
+                    Optional.ofNullable(stateStore), reexecuteSegmentedReads);
             return new DefaultBACnetServer(config, deviceControlPassword);
         }
 
@@ -1357,9 +1372,9 @@ public interface BACnetServer extends AutoCloseable {
             applicationSoftwareVersion = id.applicationSoftwareVersion();
             description = id.description();
             location = id.location();
-            apduTimeout = s.apduTimeout();
-            retries = s.retries();
-            segmentTimeout = s.segmentTimeout();
+            apduTimeout = s.timers().apduTimeout();
+            retries = s.timers().retries();
+            segmentTimeout = s.timers().segmentTimeout();
         }
 
         private static String text(String s, String what) {

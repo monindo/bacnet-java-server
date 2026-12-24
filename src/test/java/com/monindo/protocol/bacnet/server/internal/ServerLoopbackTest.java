@@ -7,6 +7,7 @@ import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.BACnetError;
 import com.monindo.protocol.bacnet.BACnetErrorException;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.BACnetTimeoutException;
 import com.monindo.protocol.bacnet.BACnetValue;
@@ -36,7 +37,7 @@ import com.monindo.protocol.bacnet.WriteAccessSpecification;
 import com.monindo.protocol.bacnet.server.WritePolicy;
 import com.monindo.protocol.bacnet.diagnostics.DiagnosticEvent;
 import com.monindo.protocol.bacnet.kb.Requirement;
-import java.net.DatagramSocket;
+import com.monindo.protocol.bacnet.support.AnomalyReports;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -87,7 +88,7 @@ class ServerLoopbackTest {
 
     private void start(Consumer<BACnetServer.Builder> serverCustom, Consumer<BACnetClient.Builder> clientCustom)
             throws Exception {
-        int serverPort = freePort();
+        int serverPort = TestPorts.udp();
         BACnetClient.Builder cb = BACnetClient.builder()
                 .bindAddress(InetAddress.getLoopbackAddress())
                 .port(0)
@@ -119,12 +120,6 @@ class ServerLoopbackTest {
 
     private void start() throws Exception {
         start(b -> { }, b -> { });
-    }
-
-    static int freePort() throws Exception {
-        try (DatagramSocket s = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
-            return s.getLocalPort();
-        }
     }
 
     @AfterEach
@@ -186,6 +181,9 @@ class ServerLoopbackTest {
         start();
         assertThat(read(DEVICE_OID, PropertyIdentifier.OBJECT_NAME)).isEqualTo(
                 BACnetValue.CharacterString.of("Loopback server"));
+        BACnetValue version = BACnetValue.CharacterString.of(AnomalyReports.version(BACnetServer.class));
+        assertThat(read(DEVICE_OID, PropertyIdentifier.FIRMWARE_REVISION)).isEqualTo(version);
+        assertThat(read(DEVICE_OID, PropertyIdentifier.APPLICATION_SOFTWARE_VERSION)).isEqualTo(version);
         assertThat(read(DEVICE_OID, PropertyIdentifier.PROTOCOL_VERSION)).isEqualTo(new BACnetValue.Unsigned(1));
         assertThat(read(DEVICE_OID, PropertyIdentifier.PROTOCOL_REVISION)).isEqualTo(new BACnetValue.Unsigned(14));
         assertThat(read(DEVICE_OID, PropertyIdentifier.VENDOR_IDENTIFIER)).isEqualTo(new BACnetValue.Unsigned(999));
@@ -573,6 +571,25 @@ class ServerLoopbackTest {
         server.setReliability(AI1, 1); // Status_Flags change
         assertThat(valueOf(c.next(), PropertyIdentifier.STATUS_FLAGS))
                 .isEqualTo(new BACnetValue.BitString(false, true, false, false));
+        assertThat(c.received.poll(300, TimeUnit.MILLISECONDS)).isNull();
+    }
+
+    @Test
+    void aValueThatStaysNanOrInfiniteIsNotifiedOnce() throws Exception {
+        start();
+        ObjectIdentifier object = ObjectIdentifier.of(ObjectType.ANALOG_VALUE, 77);
+        PropertyIdentifier ratio = PropertyIdentifier.of(1000); // Present_Value is always finite, this one is not
+        server.addObject(LocalObject.analogValue(77, "Ratio").property(ratio, new BACnetValue.Real(1f)).build());
+        Collector c = new Collector();
+        client.subscribeCov(DEVICE, object, CovOptions.defaults().property(PropertyReference.of(ratio))
+                .covIncrement(0.5f)).subscribe(c);
+        c.next();
+        for (float v : new float[] {Float.NaN, Float.POSITIVE_INFINITY, 20f}) {
+            for (int i = 0; i < 3; i++) {
+                server.setProperty(object, ratio, new BACnetValue.Real(v));
+            }
+            assertThat(valueOf(c.next(), ratio)).isEqualTo(new BACnetValue.Real(v));
+        }
         assertThat(c.received.poll(300, TimeUnit.MILLISECONDS)).isNull();
     }
 

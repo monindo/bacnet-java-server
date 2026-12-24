@@ -73,7 +73,7 @@ final class FileHandler extends ServiceHandler {
         RemoteFileWrite request = new RemoteFileWrite(Instant.now(), source, s.file(), s.startPosition(), s.data(),
                 requester(source));
         String what = "atomic-write-file " + s.file() + " " + s.data().length() + " octets at " + s.startPosition();
-        FileWritePolicy policy = config.fileWritePolicy();
+        FileWritePolicy policy = config.access().fileWritePolicy();
         String refused = refusal(policy::permits, request, "file-write policy", policy == FileWritePolicy.denyAll(),
                 source, request.requester() != null);
         if (refused != null) {
@@ -106,7 +106,7 @@ final class FileHandler extends ServiceHandler {
     private Answer written(int invokeId, RemoteFileWrite request, long at, String what) {
         stats.fileWritesAccepted.increment();
         diagnostics.emit(Kind.FILE_WRITE_ACCEPTED, request.peer(), what);
-        Consumer<RemoteFileWrite> listener = config.fileWriteListener();
+        Consumer<RemoteFileWrite> listener = config.access().fileWriteListener();
         if (listener != null) {
             RemoteFileWrite done = new RemoteFileWrite(request.time(), request.peer(), request.file(), at,
                     request.data(), request.requester());

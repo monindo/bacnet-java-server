@@ -36,7 +36,7 @@ final class DiscoveryHandler extends ServiceHandler {
         if (low.isEmpty()) {
             return true;
         }
-        int instance = config.deviceInstance();
+        int instance = config.identity().instance();
         return instance >= low.getAsLong() && instance <= high.getAsLong(); // inclusive
     }
 
@@ -81,7 +81,7 @@ final class DiscoveryHandler extends ServiceHandler {
 
     byte[] iAmParameters() {
         return DiscoveryCodec.encodeIAm(database.deviceIdentifier(), DeviceObject.MAX_APDU,
-                DeviceObject.segmentation(config.limits()), config.vendorId());
+                DeviceObject.segmentation(config.limits()), config.identity().vendorId());
     }
 
     /** Sends an I-Am or I-Have so that the requester receives it. */
@@ -102,8 +102,8 @@ final class DiscoveryHandler extends ServiceHandler {
     }
 
     void broadcastWhoAmI(String serialNumber) {
-        WhoAmIRequest request = new WhoAmIRequest(config.vendorId(),
-                BACnetValue.CharacterString.of(config.modelName()), BACnetValue.CharacterString.of(serialNumber));
+        WhoAmIRequest request = new WhoAmIRequest(config.identity().vendorId(),
+                BACnetValue.CharacterString.of(config.identity().modelName()), BACnetValue.CharacterString.of(serialNumber));
         outbox.sendToLocalNetwork(Frames.broadcast(false, new Apdu.UnconfirmedRequest(ServiceChoice.WHO_AM_I,
                 ServiceCodec.encode(WhoAmIRequest.TYPE, request, DeviceObject.MAX_APDU))));
     }

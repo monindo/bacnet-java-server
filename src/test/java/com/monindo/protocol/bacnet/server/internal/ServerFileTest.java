@@ -102,7 +102,7 @@ class ServerFileTest {
     }
 
     @Test
-    @Requirement({"REQ-FILE-001", "REQ-FILE-003", "REQ-FILE-006"})
+    @Requirement({"REQ-FILE-001", "REQ-FILE-003", "REQ-FILE-006", "REQ-FILE-009", "REQ-FILE-011"})
     void atomicReadFileErrors() throws Exception {
         try (LoopbackPair p = start(b -> { })) {
             assertThat(errorOf(p.client.atomicReadFile(ServerLoopbackTest.DEVICE, FILE1, CONTENT.length + 1L, 1)))
@@ -166,7 +166,7 @@ class ServerFileTest {
     }
 
     @Test
-    @Requirement({"REQ-FILE-001", "REQ-FILE-004", "REQ-FILE-005", "REQ-FILE-006"})
+    @Requirement({"REQ-FILE-001", "REQ-FILE-004", "REQ-FILE-005", "REQ-FILE-006", "REQ-FILE-010"})
     void permittedWritesChangeTheFile() throws Exception {
         List<RemoteFileWrite> seen = new CopyOnWriteArrayList<>();
         try (LoopbackPair p = start(b -> b.fileWritePolicy(FileWritePolicy.allowAll()).fileWriteListener(seen::add))) {

@@ -1,7 +1,7 @@
 # Architecture
 
 bacnet-java-server is the BACnet/IP server. It runs on bacnet-java-common's codecs, transport and transaction state
-machine (see `bacnet-java-common/docs/bacnet/architecture.md`, which also lists the modules and their exports).
+machine (see `bacnet-java-common/docs/explanation/architecture.md`, which also lists the modules and their exports).
 
 ## Layers
 
@@ -21,7 +21,7 @@ application ──► BACnetServer (API: objects, local commands, WritePolicy, w
                bacnet-java-common: request decoders and ACK encoders per service family, codecs, transport, TSM
 ```
 
-- **Node**: the server runs on a `BACnetNode`, its own or one [shared with a client](run-on-a-node.md). The node holds the
+- **Node**: the server runs on a `BACnetNode`, its own or one [shared with a client](../how-to/run-on-a-node.md). The node holds the
   socket, the `TransactionManager` and the receive path. The server keeps its builder, limits and lifecycle.
 - **Receive thread**: peer filter, BVLC/NPDU/APDU decoding, duplicate cache, request rate limit, then a bounded
   queue to the request **workers**. Who-Is and Who-Has are answered on the receive thread (I-Am rate limit);

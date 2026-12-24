@@ -9,6 +9,7 @@ import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.ObjectType;
 import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.client.BACnetClient;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.node.BACnetNode;
 import com.monindo.protocol.bacnet.sctest.TestPki;
 import com.monindo.protocol.bacnet.server.BACnetServer;
@@ -18,7 +19,6 @@ import com.monindo.protocol.bacnet.server.ScNetworkPort;
 import com.monindo.protocol.bacnet.kb.Requirement;
 import com.monindo.protocol.bacnet.SecureConnect;
 import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
@@ -51,12 +51,6 @@ class SharedSecureNodeTest {
     private <T extends AutoCloseable> T track(T t) {
         open.add(t);
         return t;
-    }
-
-    private static int freeTcpPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return s.getLocalPort();
-        }
     }
 
     private static boolean listening(int port) {
@@ -119,7 +113,7 @@ class SharedSecureNodeTest {
     @Test
     @Requirement("REQ-NODE-001")
     void theClientStartsTheNodeAndTheServersHubFunctionThenBothRolesWork() throws Exception {
-        int hubPort = freeTcpPort();
+        int hubPort = TestPorts.tcp();
         BACnetNode node = node(hubPort);
         BACnetServer server = track(BACnetServer.builder().node(node).networkPort(port()).hub(hubFunction(hubPort))
                 .announceOnStart(false).build());
@@ -151,7 +145,7 @@ class SharedSecureNodeTest {
         var hub = track(new com.monindo.protocol.bacnet.sctest.TestScHub(
                 com.monindo.protocol.bacnet.transport.sc.ScTls.context(id.cert(), id.key(), List.of(PKI.ca()), null,
                         null)));
-        int directPort = freeTcpPort();
+        int directPort = TestPorts.tcp();
         BACnetNode node = node(hub.port());
         BACnetServer server = track(BACnetServer.builder().node(node).networkPort(port())
                 .directConnect(ScDirectAccept.builder(InetAddress.getLoopbackAddress(), directPort)
@@ -172,7 +166,7 @@ class SharedSecureNodeTest {
 
     @Test
     void theBuilderRefusesWhatCannotWork() throws Exception {
-        int hubPort = freeTcpPort();
+        int hubPort = TestPorts.tcp();
         BACnetNode node = node(hubPort);
         assertThatThrownBy(() -> BACnetServer.builder().node(node).build())
                 .hasMessageContaining("networkPort");

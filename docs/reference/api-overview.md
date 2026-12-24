@@ -4,7 +4,7 @@ The server API is in `com.monindo.protocol.bacnet.server` (`BACnetServer`, `Loca
 `WritePolicy`, `WriteHandler`, `RemoteWrite`, `DeviceControlPolicy`, `RemoteDeviceControl`, `TimeSynchronization`,
 `ObjectManagementPolicy`, `RemoteObjectManagement`, `FileWritePolicy`, `RemoteFileWrite`,
 `AlarmAcknowledgementPolicy`, `RemoteAlarmAcknowledgement`, `ServerStatistics`, and `EdeImport` with its
-options, result and report, to [load objects from an EDE file](load-objects-from-an-ede-file.md)); the values, identifiers, exceptions and diagnostics types it uses
+options, result and report, to [load objects from an EDE file](../how-to/load-objects-from-an-ede-file.md)); the values, identifiers, exceptions and diagnostics types it uses
 come from bacnet-java-common (`com.monindo.protocol.bacnet`, `com.monindo.protocol.bacnet.diagnostics`), which the
 server module requires transitively. The example below is compiled by `DocExamplesTest`, so it stays in step with the
 API.
@@ -42,7 +42,7 @@ server.updatePresentValue(ObjectIdentifier.of(ObjectType.ANALOG_INPUT, 1), new B
   or no outcome in time gives Error device/operational-problem, and nothing changes. Writes to the Device object and to
   a Network Port are applied as without a handler. Do the work on your own executor: the request worker waits.
 - `fromAddresses(…)` of every policy decides on the requester: the IP address of a client on the local network. A
-  request through a router has a requester only on a [virtual device](publish-devices-behind-a-gateway.md), when the
+  request through a router has a requester only on a [virtual device](../how-to/publish-devices-behind-a-gateway.md), when the
   client is on the gateway's own BACnet/IPv4 network. Otherwise `requester()` is `null` and `fromAddresses(…)`
   refuses.
 - `statistics()` returns a `ServerStatistics` record (datagrams, requests served, rejected, dropped, duplicates,
@@ -115,17 +115,19 @@ server.setEventState(supply, EventState.HIGH_LIMIT, Instant.now());
 - `LocalObject.file(…)`: stream access, held in memory; `fileType`, `readOnly`, `maxFileSize` (at most
   `ServerLimits.maxFileSize`), `content`. `fileContent(oid)` and `setFileContent(oid, bytes)` read and replace it.
 - `LocalObject.trendLog(…)`: `bufferSize` (at most `ServerLimits.maxLogBufferSize`), `stopWhenFull`. The application
-  adds records with `logRecord(oid, time, value)` (boolean, real, enumerated, unsigned, signed, bit string or null;
-  a variant takes the status flags of the logged object); Log_Buffer is read with ReadRange only.
+  adds records with `logRecord(oid, time, value)` (boolean, real, enumerated, unsigned, signed, bit string or null; a
+  variant takes the status flags of the logged object); Log_Buffer is read with ReadRange only.
   `logDeviceObjectProperty(oid, property)` makes the server sample a property of one of its own objects: with
-  `logInterval(Duration)` (1 s to 1 day, at least `ServerLimits.minLogIntervalSeconds`) on its one-second tick, aligned
-  with `alignIntervals(offset)`, inside `logWindow(start, stop)`; without an interval when the network writes Trigger.
-  The network can write Enable, Stop_When_Full, Buffer_Size, Record_Count (0 purges), Log_Interval, Start_Time, Stop_Time
-  and Trigger when the `WritePolicy` permits it. Disabling and purging add a log-status record; a source that cannot be
-  read adds one failure record per run.
+  `logInterval(Duration)` (1 s to 1 day, at least `ServerLimits.minLogIntervalSeconds`) on its one-second tick,
+  aligned with `alignIntervals(offset)`, inside `logWindow(start, stop)`; without an interval when the network writes
+  Trigger. The network can write Enable, Stop_When_Full, Buffer_Size, Record_Count (0 purges), Log_Interval,
+  Start_Time, Stop_Time and Trigger when the `WritePolicy` permits it. Disabling and purging add a log-status record;
+  a source that cannot be read adds one failure record per run.
 - `eventReporting(LocalObject.EventReporting)` on a point object adds the event properties. The application sets the
-  state with `setEventState(oid, state, time)`; the server sends no notification. Times are converted to the
-  server's local time zone.
+  state with `setEventState(oid, state, time)`; the server sends no notification. Times are converted to the server's
+  local time zone. While Event_Detection_Enable of an object is FALSE, its event state is normal. Its event time
+  stamps and Acked_Transitions have their initial values, the summary services do not list it and `setEventState`
+  changes nothing.
 - `outOfRange(new LocalObject.OutOfRange(high, low, deadband, highEnabled, lowEnabled, timeDelaySeconds))` on an analog
   point with event reporting makes the server set Event_State from Present_Value: above High_Limit is
   high-limit, below Low_Limit low-limit, back to normal once Present_Value crosses the limit by Deadband, every change
@@ -135,7 +137,7 @@ server.setEventState(supply, EventState.HIGH_LIMIT, Instant.now());
 ## Changes across restarts
 
 By default, nothing that a client changes survives a restart. To keep it, give the builder a `StateStore`.
-See [how to keep changes across restarts](persist-state.md).
+See [how to keep changes across restarts](../how-to/persist-state.md).
 
 ## Diagnostics
 
@@ -145,7 +147,7 @@ See [how to keep changes across restarts](persist-state.md).
 with a password). Without a listener, events go to `System.Logger`
 "com.monindo.protocol.bacnet". Event details are bounded and escaped; each kind is rate-limited
 (`ServerLimits.maxDiagnosticEventsPerSecond`). With `anomalyReports(true)`, the detail of a protocol anomaly can end
-with `(report <id>)`: see [how to report a protocol anomaly](report-a-protocol-anomaly.md).
+with `(report <id>)`: see [how to report a protocol anomaly](../how-to/report-a-protocol-anomaly.md).
 
 ### Why a request is refused
 

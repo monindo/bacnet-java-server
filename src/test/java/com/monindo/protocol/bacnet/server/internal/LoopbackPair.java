@@ -6,6 +6,7 @@ import com.monindo.protocol.bacnet.BACnetErrorException;
 import com.monindo.protocol.bacnet.apdu.Apdu;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.diagnostics.DiagnosticEvent;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.tsm.Frames;
 import java.net.InetAddress;
@@ -37,7 +38,7 @@ final class LoopbackPair implements AutoCloseable {
     static LoopbackPair start(Consumer<BACnetServer.Builder> serverCustom, Consumer<BACnetServer> objects)
             throws Exception {
         List<DiagnosticEvent> events = new CopyOnWriteArrayList<>();
-        int serverPort = ServerLoopbackTest.freePort();
+        int serverPort = TestPorts.udp();
         BACnetClient client = BACnetClient.builder()
                 .bindAddress(InetAddress.getLoopbackAddress())
                 .port(0)

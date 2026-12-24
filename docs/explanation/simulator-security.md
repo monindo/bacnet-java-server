@@ -2,7 +2,7 @@
 
 The device simulator is a test tool. It answers every BACnet/IP client that can reach it. This page explains what
 it protects, what it does not protect, and why you run it on a test network only. The options are in
-[Simulator options](simulator-options.md).
+[Simulator options](../reference/simulator-options.md).
 
 ## BACnet/IP has no authentication
 
@@ -56,4 +56,4 @@ anything.
 
 The simulator logs a report when a client sends a frame that it cannot decode. A report holds the frame without its
 passwords, keys and texts, and with other addresses in place of the real ones. The simulator sends the report nowhere:
-you decide if you send it. See [Report a protocol anomaly](report-a-protocol-anomaly.md).
+you decide if you send it. See [Report a protocol anomaly](../how-to/report-a-protocol-anomaly.md).

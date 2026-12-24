@@ -542,4 +542,112 @@ class HubFunctionTest {
         ScMessage got = c.receive();
         assertThat(got.messageId()).isEqualTo(9000);
     }
+
+    // ---- failures below the hub ---------------------------------------------------------------------------------
+
+    /** A hub whose {@code failing}-th thread cannot be made: 1 is the accept loop, then two for each connection. */
+    private void startHubWithoutThread(int failing) throws Exception {
+        TestPki.Identity id = PKI.valid("hub");
+        SSLContext tls = ScTls.context(id.cert(), id.key(), List.of(PKI.ca()), null, null);
+        java.util.concurrent.ThreadFactory daemon = Thread.ofPlatform().daemon().factory();
+        java.util.concurrent.atomic.AtomicInteger made = new java.util.concurrent.atomic.AtomicInteger();
+        hub = new HubFunction(tls, InetAddress.getLoopbackAddress(), 0, HUB_VMAC, new byte[16], 64, 8192, 1497, 5000,
+                600_000, () -> 1, null, r -> {
+                    if (made.incrementAndGet() == failing) {
+                        throw new IllegalStateException("no thread");
+                    }
+                    return daemon.newThread(r);
+                });
+    }
+
+    @Test
+    void aPeerFilterThatThrowsRefusesThatPeerOnly() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean broken = new java.util.concurrent.atomic.AtomicBoolean(true);
+        startHub(64, 8192, 600_000, peer -> {
+            if (broken.getAndSet(false)) {
+                throw new IllegalStateException("broken filter");
+            }
+            return true;
+        });
+        assertThatThrownBy(() -> node("a", 1)).isInstanceOf(IOException.class);
+        assertThat(hub.refused()).isEqualTo(1);
+        connected("b", 2);
+    }
+
+    @Test
+    void aConnectionWithoutAThreadIsClosedAndTheHubGoesOn() throws Exception {
+        startHubWithoutThread(2);
+        assertThatThrownBy(() -> node("a", 1)).isInstanceOf(IOException.class);
+        connected("b", 2);
+    }
+
+    @Test
+    void aConnectionWithoutAWriterIsNotKept() throws Exception {
+        startHubWithoutThread(3);
+        Node a = node("a", 1);
+        assertThat(a.connect().function()).isEqualTo(ScMessage.CONNECT_ACCEPT);
+        assertThatThrownBy(a::receive).isInstanceOf(IOException.class);
+        assertThat(hub.awaitConnections(0, 3000)).isTrue();
+        connected("a", 1);
+    }
+
+    @Test
+    void aReplacedConnectionEndsAtOnceWhenItsTimerCannotStart() throws Exception {
+        startHubWithoutThread(6);
+        Node old = connected("a", 1);
+        connected("a", 1);
+        assertEnds(old);
+    }
+
+    @Test
+    void theNewConnectionWorksWhenTheTimerOfTheReplacedOneCannotStart() throws Exception {
+        startHubWithoutThread(6);
+        connected("a", 1);
+        Node fresh = connected("a", 1);
+        fresh.send(ScMessage.of(ScMessage.HEARTBEAT_REQUEST, 7, null, null, new byte[0]));
+        assertThat(fresh.receive().function()).isEqualTo(ScMessage.HEARTBEAT_ACK);
+        assertThat(hub.connections()).isEqualTo(1);
+    }
+
+    @Test
+    void theReplacedConnectionEndsAlsoWhenTheNewOneHasNoWriter() throws Exception {
+        startHubWithoutThread(5);
+        Node old = connected("a", 1);
+        Node fresh = connected("a", 1);
+        assertEnds(old);
+        assertEnds(fresh);
+        assertThat(hub.awaitConnections(0, 3000)).isTrue();
+        connected("a", 1);
+    }
+
+    /** The hub closes the connection; one Disconnect-Request can come first, which this node does not answer. */
+    private static void assertEnds(Node n) throws Exception {
+        n.socket.setSoTimeout(8_000); // the disconnect wait of the hub is 5 s
+        assertThatThrownBy(() -> {
+            assertThat(n.receive().function()).isEqualTo(ScMessage.DISCONNECT_REQUEST);
+            n.receive();
+        }).isInstanceOf(IOException.class).isNotInstanceOf(SocketTimeoutException.class);
+    }
+
+    @Test
+    void theHubClosesInTimeWhenANodeDoesNotRead() throws Exception {
+        startHub();
+        Node stuck = connected("a", 1);
+        Node sender = connected("b", 2);
+        byte[] npdu = new byte[1400];
+        for (int i = 0; hub.dropped() == 0; i++) {
+            sender.unicast(stuck.vmac, i & 0xFFFF, npdu); // until the queue of the stuck node is full
+        }
+        long start = System.nanoTime();
+        hub.close();
+        assertThat(System.nanoTime() - start).isLessThan(5_000_000_000L);
+    }
+
+    @Test
+    void failedAcceptsAreRetriedAtAGrowingBoundedPace() {
+        assertThat(WsServer.retryDelayMillis(1)).isEqualTo(10);
+        assertThat(WsServer.retryDelayMillis(2)).isEqualTo(20);
+        assertThat(WsServer.retryDelayMillis(8)).isEqualTo(1_000);
+        assertThat(WsServer.retryDelayMillis(Integer.MAX_VALUE)).isEqualTo(1_000);
+    }
 }

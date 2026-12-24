@@ -11,12 +11,12 @@ import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.SecureConnect;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.kb.Requirement;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.sctest.TestPki;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.server.ScHub;
 import com.monindo.protocol.bacnet.server.ScNetworkPort;
 import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -48,12 +48,6 @@ class ServerNetworkPortTest {
         }
     }
 
-    private static int freeTcpPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return s.getLocalPort();
-        }
-    }
-
     private static SecureConnect.Builder node(int port, UUID id, String cert) {
         TestPki.Identity i = PKI.valid(cert);
         return SecureConnect.builder(URI.create("wss://127.0.0.1:" + port), id)
@@ -69,7 +63,7 @@ class ServerNetworkPortTest {
     }
 
     private void start() throws Exception {
-        int port = freeTcpPort();
+        int port = TestPorts.tcp();
         TestPki.Identity hubId = PKI.valid("hub");
         server = BACnetServer.builder().device(ServerLoopbackTest.INSTANCE, "SC server").vendor(999, "tests")
                 .secureConnect(node(port, uuid, "device").build())

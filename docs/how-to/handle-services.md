@@ -1,4 +1,4 @@
-# How to handle list changes, messages and commands
+# Handle list changes, messages and commands
 
 The server executes none of these services until you install a policy or a handler. Without one, the request gets a
 refusal.

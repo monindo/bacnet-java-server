@@ -12,6 +12,7 @@ import com.monindo.protocol.bacnet.PropertyReference;
 import com.monindo.protocol.bacnet.SecureConnect;
 import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.kb.Requirement;
+import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.sctest.TestPki;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.server.DeviceControlPolicy;
@@ -22,7 +23,6 @@ import com.monindo.protocol.bacnet.server.ScNetworkPort;
 import com.monindo.protocol.bacnet.server.ScPortStore;
 import com.monindo.protocol.bacnet.server.WritePolicy;
 import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -75,12 +75,6 @@ class ServerNetworkPortFullTest {
         }
     }
 
-    private static int freeTcpPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return s.getLocalPort();
-        }
-    }
-
     private static SecureConnect.Builder node(int port, String cert) {
         TestPki.Identity i = PKI.valid(cert);
         return SecureConnect.builder(URI.create("wss://127.0.0.1:" + port), UUID.randomUUID())
@@ -98,9 +92,9 @@ class ServerNetworkPortFullTest {
     private int hubPort;
 
     private void start() throws Exception {
-        hubPort = freeTcpPort();
-        int directPort = freeTcpPort();
-        int deadPort = freeTcpPort();
+        hubPort = TestPorts.tcp();
+        int directPort = TestPorts.tcp();
+        int deadPort = TestPorts.tcp();
         TestPki.Identity hubId = PKI.valid("hub");
         ScPortStore store = new ScPortStore() {
             @Override

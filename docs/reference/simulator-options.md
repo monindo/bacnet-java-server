@@ -1,8 +1,8 @@
 # Simulator options
 
 The device simulator publishes the devices of an EDE file set on BACnet/IP. It is a program in the `bacnet-server`
-jar. To learn to use it, see [Simulate a device from its EDE file](simulate-a-device-from-its-ede-file.md). For its
-security limits, see [Security of the simulator](simulator-security.md).
+jar. To learn to use it, see [Simulate a device from its EDE file](../tutorials/simulate-a-device-from-its-ede-file.md). For its
+security limits, see [Security of the simulator](../explanation/simulator-security.md).
 
 ## Command
 
@@ -28,7 +28,7 @@ repeated.
 | `--max-objects` | 1 to 10000 | 10000 | The largest number of rows of one device, without its Device row. A larger set is refused. |
 
 The rows that become objects, and the columns that the simulator keeps, are the same as for
-[loading the objects of a device from an EDE file](load-objects-from-an-ede-file.md).
+[loading the objects of a device from an EDE file](../how-to/load-objects-from-an-ede-file.md).
 
 ## Options of the network
 
@@ -116,7 +116,7 @@ descriptions and state texts stay out of the output.
 | `warning: <reason> at row <n>, column <n>` | the reader accepted something unusual in the files, such as a keyname used twice |
 | `start: bind <address>, port <port>, broadcast <address>` | the sockets are open |
 | `mode: device <instance>` or `mode: gateway <instance> on network <n>, devices on virtual network <m>` | at the start |
-| `issue: device <instance>, <object>, column <n>: <reason>` | a row or a column of the set is not kept; the reasons are in [loading the objects of a device from an EDE file](load-objects-from-an-ede-file.md#read-the-report) |
+| `issue: device <instance>, <object>, column <n>: <reason>` | a row or a column of the set is not kept; the reasons are in [loading the objects of a device from an EDE file](../how-to/load-objects-from-an-ede-file.md#read-the-report) |
 | `device <instance>: <n> objects, <n> issues` | for each device; in a gateway, also `no Device row: named "device <instance>"` |
 | `writes: refused` or `writes: permitted from <addresses>` | at the start |
 | `state: <directory>` | with `--state-dir` |
@@ -127,7 +127,7 @@ descriptions and state texts stay out of the output.
 
 Reports of protocol anomalies go to standard error, through the `System.Logger` named
 `com.monindo.protocol.bacnet.anomaly`. To keep both streams in one log, add `2>&1` to the command. See
-[Report a protocol anomaly](report-a-protocol-anomaly.md).
+[Report a protocol anomaly](../how-to/report-a-protocol-anomaly.md).
 
 ## Stop and exit status
 

@@ -10,6 +10,7 @@ import com.monindo.protocol.bacnet.transport.sc.ScFailedRequests;
 import com.monindo.protocol.bacnet.transport.sc.ScHostPort;
 import com.monindo.protocol.bacnet.transport.sc.ScMessage;
 import com.monindo.protocol.bacnet.transport.sc.ScPeerStatus;
+import com.monindo.protocol.bacnet.transport.sc.ScSockets;
 import com.monindo.protocol.bacnet.transport.sc.WsClosedException;
 import com.monindo.protocol.bacnet.transport.sc.WsConnection;
 import com.monindo.protocol.bacnet.transport.sc.WsHandshake;
@@ -250,11 +251,12 @@ public final class HubFunction implements AutoCloseable {
         }
 
         void startWriter() {
-            writer = threads.newThread(this::writeLoop);
-            if (writer == null) {
+            Thread t = threads.newThread(this::writeLoop);
+            if (t == null) {
                 throw new IllegalStateException("thread factory returned null");
             }
-            writer.start();
+            t.start();
+            writer = t;
         }
 
         void send(byte[] frame) {
@@ -266,7 +268,7 @@ public final class HubFunction implements AutoCloseable {
         /** Ends the connection after what is queued: closes the WebSocket (1000), then the socket. */
         void finish() {
             if (!queue.offer(CLOSE)) {
-                closeSocket();
+                abort();
             }
         }
 
@@ -296,16 +298,14 @@ public final class HubFunction implements AutoCloseable {
                 // a write failure ends the connection
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            } finally {
+                ScSockets.closeQuietly(socket);
             }
-            closeSocket();
         }
 
-        void closeSocket() {
-            try {
-                socket.close();
-            } catch (IOException e) {
-                // closed
-            }
+        /** Closes the socket at once, also when the writer is stuck because the node does not read. */
+        void abort() {
+            ScSockets.abort(socket);
         }
     }
 
@@ -362,34 +362,20 @@ public final class HubFunction implements AutoCloseable {
                     nak.encode())));
             return;
         }
+        boolean started = false;
         try {
             ws.sendBinary(ScCodec.encode(ScMessage.of(ScMessage.CONNECT_ACCEPT, request.messageId(), null, null,
                     new ScCodec.Connect(localNode ? me.vmac : hubVmac.get(), hubUuid, maxBvlc,
                             maxNpdu).encode())));
             socket.setSoTimeout(idleMillis);
             me.startWriter();
-        } catch (IOException | RuntimeException e) {
-            deregister(me);
-            throw e;
-        }
-        Peer old = replaced;
-        if (old != null) {
-            // the state machine's DISCONNECTING: the old connection ends on its Disconnect-ACK (its reader returns)
-            // or, at the latest, when the disconnect wait timer expires
-            old.send(ScCodec.encode(ScMessage.of(ScMessage.DISCONNECT_REQUEST, nextId(), null, null,
-                    new byte[0])));
-            Thread timer = threads.newThread(() -> {
-                try {
-                    Thread.sleep(disconnectWaitMillis);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                old.closeSocket();
-            });
-            if (timer == null) {
-                old.closeSocket();
-            } else {
-                timer.start();
+            started = true;
+        } finally {
+            if (!started) {
+                deregister(me);
+            }
+            if (replaced != null) {
+                endReplaced(replaced); // also when the new connection failed: the old one is no longer registered
             }
         }
         boolean withError = false;
@@ -409,6 +395,25 @@ public final class HubFunction implements AutoCloseable {
             deregister(me);
             me.finish();
             me.awaitWriter();
+        }
+    }
+
+    /**
+     * The state machine's DISCONNECTING: the old connection ends on its Disconnect-ACK (its reader returns) or, at the
+     * latest, when the disconnect wait timer expires.
+     */
+    private void endReplaced(Peer old) {
+        old.send(ScCodec.encode(ScMessage.of(ScMessage.DISCONNECT_REQUEST, nextId(), null, null, new byte[0])));
+        boolean timed = WsServer.start(threads, () -> {
+            try {
+                Thread.sleep(disconnectWaitMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            old.abort();
+        });
+        if (!timed) {
+            old.abort();
         }
     }
 
@@ -568,7 +573,7 @@ public final class HubFunction implements AutoCloseable {
             byUuid.clear();
         }
         for (Peer p : all) {
-            p.closeSocket();
+            ScSockets.closeQuietly(p.socket);
         }
     }
 

@@ -69,20 +69,18 @@ final class DeviceObject implements ServedObject {
     private long databaseRevision;
 
     DeviceObject(ServerConfig config, Supplier<List<ObjectIdentifier>> objectList) {
-        DeviceIdentity identity = new DeviceIdentity(config.deviceInstance(), config.deviceName(), config.vendorId(),
-                config.vendorName(), config.modelName(), config.firmwareRevision(),
-                config.applicationSoftwareVersion(), config.description(), config.location());
+        DeviceIdentity identity = config.identity();
         this.added = new AddedProperties(config.deviceProperties());
         DefaultBACnetNode node = (DefaultBACnetNode) config.node();
         this.model = new DeviceModel(new DeviceModel.Settings(identity, segmentation(config.limits()),
                 config.limits().maxSegmentedRequests() > 0 ? config.limits().maxSegmentsPerRequest() : 0,
-                config.segmentTimeout(),
-                config.apduTimeout(), config.retries(),
-                config.secureConnect() == null ? null : config.secureConnect().deviceUuid()),
+                config.timers().segmentTimeout(),
+                config.timers().apduTimeout(), config.timers().retries(),
+                config.sc().secureConnect() == null ? null : config.sc().secureConnect().deviceUuid()),
                 objectList,
-                () -> servicesSupported(config.timeSyncListener() != null, node != null && node.hasClient(),
+                () -> servicesSupported(config.access().timeSyncListener() != null, node != null && node.hasClient(),
                         config.handlers().services()),
-                () -> objectTypesSupported(config.networkPort() != null),
+                () -> objectTypesSupported(config.sc().networkPort() != null),
                 () -> databaseRevision);
     }
 

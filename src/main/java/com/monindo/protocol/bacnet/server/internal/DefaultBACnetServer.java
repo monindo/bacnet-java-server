@@ -137,7 +137,7 @@ public final class DefaultBACnetServer implements BACnetServer {
         this.scheduler = node.scheduler();
         this.callbackExecutor = node.callbackExecutor();
         this.listeners = new SerialLane(callbackExecutor);
-        this.diagnostics = new Diagnostics(config.diagnosticListener(), callbackExecutor, stats.eventsSuppressed::increment,
+        this.diagnostics = new Diagnostics(config.execution().diagnosticListener(), callbackExecutor, stats.eventsSuppressed::increment,
                 stats.listenerFailures::increment, limits.maxDiagnosticEventsPerSecond());
         diagnostics.reporter(node::reported);
         if (node.anomalyReports() != null) {
@@ -147,14 +147,15 @@ public final class DefaultBACnetServer implements BACnetServer {
         database.addPorts(routingPorts(node, config));
         this.outbox = new Outbox(this::link, stats, diagnostics, new RateLimiter(limits.maxErrorRepliesPerSecond()));
         this.segments = new SegmentSender(limits.maxSegmentedResponses(), limits.maxSegmentedResponsesPerPeer(),
-                limits.proposedWindowSize(), config.retries(), config.segmentTimeout(), scheduler, outbox::send,
+                limits.proposedWindowSize(), config.timers().retries(), config.timers().segmentTimeout(), scheduler, outbox::send,
                 () -> diagnostics.emit(Kind.SEGMENTATION_FAILURE, null, "segmented response aborted: no Segment-ACK"));
         this.requestSegments = new SegmentReceiver(limits.maxSegmentedRequests(), limits.maxSegmentedRequestsPerPeer(),
                 limits.maxSegmentsPerRequest(), limits.proposedWindowSize(),
-                config.segmentTimeout().multipliedBy(config.retries() + 1L), scheduler, new SegmentReceiverOutput());
+                config.timers().segmentTimeout().multipliedBy(config.timers().retries() + 1L), scheduler, new SegmentReceiverOutput());
         this.requestLimiter = new RateLimiter(limits.maxRequestsPerSecond());
-        this.requests = new RequestScheduler(limits.maxQueuedRequests(), limits.maxConcurrentRequests());
-        long window = config.apduTimeout().toNanos() * (config.retries() + 1L);
+        this.requests = new RequestScheduler(limits.maxQueuedRequests(), limits.maxConcurrentRequests(),
+                e -> failed("request", e));
+        long window = config.timers().apduTimeout().toNanos() * (config.timers().retries() + 1L);
         this.responses = new ResponseCache(limits.duplicateCacheSize(), window);
         this.answerWindowNanos = window;
         var store = config.stateStore().orElse(null);
@@ -183,7 +184,7 @@ public final class DefaultBACnetServer implements BACnetServer {
         });
         this.messages = new MessageHandler(context);
         this.handlers = handlers(context);
-        if (config.secureConnect() != null) {
+        if (config.sc().secureConnect() != null) {
             // The BACnet/SC link carries what the server adds to it: whichever role starts the node opens it here.
             this.sc = new ScServerLink(context, node);
             this.secureOpener = n -> sc.openSecureConnect();
@@ -236,7 +237,7 @@ public final class DefaultBACnetServer implements BACnetServer {
      */
     private static List<RoutingPortObject> routingPorts(DefaultBACnetNode node, ServerConfig config) {
         List<RoutingPortObject> ports = new java.util.ArrayList<>();
-        int next = config.networkPort() == null ? 1 : config.networkPort().instance() + 1;
+        int next = config.sc().networkPort() == null ? 1 : config.sc().networkPort().instance() + 1;
         if (node.isRouter()) {
             if (node.onIpv4()) {
                 ports.add(new RoutingPortObject(next++, "BACnet/IP port",
@@ -262,13 +263,9 @@ public final class DefaultBACnetServer implements BACnetServer {
 
     private static DefaultBACnetNode privateNode(ServerConfig c) {
         ServerLimits l = c.limits();
-        DeviceIdentity identity = new DeviceIdentity(c.deviceInstance(), c.deviceName(), c.vendorId(), c.vendorName(),
-                c.modelName(), c.firmwareRevision(), c.applicationSoftwareVersion(), c.description(), c.location());
-        return new DefaultBACnetNode(new NodeSettings(c.bindAddress(), c.port(),
-                c.broadcastAddress(), c.broadcastPort(), c.secureConnect(), identity,
-                c.apduTimeout(), c.retries(), c.segmentTimeout(), tsmLimits(l), l.maxErrorRepliesPerSecond(),
-                l.maxIAmPerSecond(), l.maxDiagnosticEventsPerSecond(), c.callbackExecutor(), c.scheduler(),
-                c.threadFactory(), c.diagnosticListener(), "bacnet-server-", c.anomalyReports()));
+        return new DefaultBACnetNode(new NodeSettings(c.network(), c.timers(), c.execution(), c.sc().secureConnect(),
+                c.identity(), tsmLimits(l), new NodeSettings.Rates(l.maxErrorRepliesPerSecond(), l.maxIAmPerSecond(),
+                l.maxDiagnosticEventsPerSecond()), "bacnet-server-"));
     }
 
     /**
@@ -298,7 +295,7 @@ public final class DefaultBACnetServer implements BACnetServer {
                 node.detach(role);
                 throw e;
             }
-            if (config.networkPort() != null) {
+            if (config.sc().networkPort() != null) {
                 database.networkPort().attach(sc.portSources());
             }
             boolean workers = true;
@@ -343,7 +340,7 @@ public final class DefaultBACnetServer implements BACnetServer {
     @Override
     public void resetToFactoryDefaults() throws IOException {
         com.monindo.protocol.bacnet.server.ScPortStore store = database.networkPort().portStore();
-        if (config.networkPort() == null && persistence == null) {
+        if (config.sc().networkPort() == null && persistence == null) {
             throw new IllegalStateException(
                     "only a device with a Network Port or a state store has factory defaults");
         }
@@ -410,7 +407,7 @@ public final class DefaultBACnetServer implements BACnetServer {
 
     @Override
     public DeviceIdentifier device() {
-        return DeviceIdentifier.of(config.deviceInstance());
+        return DeviceIdentifier.of(config.identity().instance());
     }
 
     @Override
@@ -465,10 +462,23 @@ public final class DefaultBACnetServer implements BACnetServer {
     }
 
     /** Periodic housekeeping (scheduler): polled logs, event delays, COV lifetimes and expired duplicate-cache entries. */
+    /** The periodic work. A scheduled task that throws is never run again, so no failure leaves this method. */
     private void sweep() {
-        database.tick(); // polled Trend Logs and out-of-range Time_Delay
-        cov.engine().sweep();
-        responses.sweep(System.nanoTime());
+        guarded(database::tick); // polled Trend Logs and out-of-range Time_Delay
+        guarded(() -> cov.engine().sweep());
+        guarded(() -> responses.sweep(System.nanoTime()));
+    }
+
+    private void guarded(Runnable task) {
+        try {
+            task.run();
+        } catch (RuntimeException e) {
+            failed("periodic work", e);
+        }
+    }
+
+    private void failed(String what, RuntimeException e) {
+        diagnostics.emit(Kind.CALLBACK_FAILURE, null, what + " failed: " + e.getClass().getSimpleName());
     }
 
     // ---- object database ----------------------------------------------------------------------------------------

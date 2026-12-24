@@ -89,16 +89,16 @@ final class NetworkPortObject implements ServedObject {
         this.files = files.clone();
         this.clock = clock;
         this.identifier = ObjectIdentifier.of(ObjectType.NETWORK_PORT, port.instance());
-        SecureConnect sc = config.secureConnect();
+        SecureConnect sc = config.sc().secureConnect();
         this.hasStore = port.store().isPresent();
         this.hasFailover = sc.failoverHub() != null;
-        this.directAcceptUris = config.directAccept() == null ? List.of()
-                : config.directAccept().advertisedUris().stream().map(URI::toString).toList();
+        this.directAcceptUris = config.sc().directAccept() == null ? List.of()
+                : config.sc().directAccept().advertisedUris().stream().map(URI::toString).toList();
         this.effective = new Cfg(sc.primaryHub().toString(), hasFailover ? sc.failoverHub().toString() : "",
                 (int) sc.minimumReconnect().toSeconds(), (int) sc.maximumReconnect().toSeconds(),
                 (int) sc.connectWait().toSeconds(), (int) sc.disconnectWait().toSeconds(),
-                (int) sc.heartbeat().toSeconds(), sc.directConnectInitiate(), config.directAccept() != null,
-                config.hub() != null);
+                (int) sc.heartbeat().toSeconds(), sc.directConnectInitiate(), config.sc().directAccept() != null,
+                config.sc().hub() != null);
         this.pending = effective;
         List<PropertyIdentifier> p = new ArrayList<>(List.of(PropertyIdentifier.OBJECT_IDENTIFIER,
                 PropertyIdentifier.OBJECT_NAME, PropertyIdentifier.OBJECT_TYPE, PropertyIdentifier.PROPERTY_LIST));
@@ -125,17 +125,17 @@ final class NetworkPortObject implements ServedObject {
         if (hasFailover) {
             p.add(PropertyIdentifier.SC_FAILOVER_HUB_CONNECTION_STATUS);
         }
-        if (config.hub() != null) {
+        if (config.sc().hub() != null) {
             p.addAll(List.of(PropertyIdentifier.SC_HUB_FUNCTION_ENABLE, PropertyIdentifier.SC_HUB_FUNCTION_ACCEPT_URIS,
                     PropertyIdentifier.SC_HUB_FUNCTION_BINDING, PropertyIdentifier.SC_HUB_FUNCTION_CONNECTION_STATUS));
         }
         p.add(PropertyIdentifier.SC_DIRECT_CONNECT_INITIATE_ENABLE);
-        if (config.directAccept() != null) {
+        if (config.sc().directAccept() != null) {
             p.addAll(List.of(PropertyIdentifier.SC_DIRECT_CONNECT_ACCEPT_ENABLE,
                     PropertyIdentifier.SC_DIRECT_CONNECT_ACCEPT_URIS, PropertyIdentifier.SC_DIRECT_CONNECT_BINDING));
         }
         p.add(PropertyIdentifier.SC_DIRECT_CONNECT_CONNECTION_STATUS);
-        if (config.hub() != null || config.directAccept() != null) {
+        if (config.sc().hub() != null || config.sc().directAccept() != null) {
             p.add(PropertyIdentifier.SC_FAILED_CONNECTION_REQUESTS);
         }
         this.properties = Collections.unmodifiableList(p);
@@ -146,10 +146,10 @@ final class NetworkPortObject implements ServedObject {
                     PropertyIdentifier.SC_MAXIMUM_RECONNECT_TIME, PropertyIdentifier.SC_CONNECT_WAIT_TIMEOUT,
                     PropertyIdentifier.SC_DISCONNECT_WAIT_TIMEOUT, PropertyIdentifier.SC_HEARTBEAT_TIMEOUT,
                     PropertyIdentifier.SC_DIRECT_CONNECT_INITIATE_ENABLE));
-            if (config.hub() != null) {
+            if (config.sc().hub() != null) {
                 w.add(PropertyIdentifier.SC_HUB_FUNCTION_ENABLE);
             }
-            if (config.directAccept() != null) {
+            if (config.sc().directAccept() != null) {
                 w.add(PropertyIdentifier.SC_DIRECT_CONNECT_ACCEPT_ENABLE);
             }
         }
@@ -245,9 +245,9 @@ final class NetworkPortObject implements ServedObject {
         } else if (p.equals(PropertyIdentifier.MAC_ADDRESS)) {
             return new BACnetValue.OctetString(s.vmac());
         } else if (p.equals(PropertyIdentifier.MAX_BVLC_LENGTH_ACCEPTED)) {
-            return new BACnetValue.Unsigned(config.secureConnect().maxBvlc());
+            return new BACnetValue.Unsigned(config.sc().secureConnect().maxBvlc());
         } else if (p.equals(PropertyIdentifier.MAX_NPDU_LENGTH_ACCEPTED)) {
-            return new BACnetValue.Unsigned(config.secureConnect().maxNpdu());
+            return new BACnetValue.Unsigned(config.sc().secureConnect().maxNpdu());
         } else if (p.equals(PropertyIdentifier.SC_PRIMARY_HUB_URI)) {
             return BACnetValue.CharacterString.of(pending.primary());
         } else if (p.equals(PropertyIdentifier.SC_FAILOVER_HUB_URI)) {
@@ -281,8 +281,8 @@ final class NetworkPortObject implements ServedObject {
         } else if (p.equals(PropertyIdentifier.SC_HUB_FUNCTION_ACCEPT_URIS)) {
             return hubAcceptUris(s.hubAddress());
         } else if (p.equals(PropertyIdentifier.SC_HUB_FUNCTION_BINDING)) {
-            return BACnetValue.CharacterString.of(binding(config.hub().bindAddress(), s.hubAddress(),
-                    config.hub().port()));
+            return BACnetValue.CharacterString.of(binding(config.sc().hub().bindAddress(), s.hubAddress(),
+                    config.sc().hub().port()));
         } else if (p.equals(PropertyIdentifier.SC_HUB_FUNCTION_CONNECTION_STATUS)) {
             List<BACnetValue> out = new ArrayList<>();
             for (ScPeerStatus c : s.hubFunctionConnections()) {
@@ -300,8 +300,8 @@ final class NetworkPortObject implements ServedObject {
             }
             return new BACnetValue.ValueList(out);
         } else if (p.equals(PropertyIdentifier.SC_DIRECT_CONNECT_BINDING)) {
-            return BACnetValue.CharacterString.of(binding(config.directAccept().bindAddress(), s.directAddress(),
-                    config.directAccept().port()));
+            return BACnetValue.CharacterString.of(binding(config.sc().directAccept().bindAddress(), s.directAddress(),
+                    config.sc().directAccept().port()));
         } else if (p.equals(PropertyIdentifier.SC_DIRECT_CONNECT_CONNECTION_STATUS)) {
             List<BACnetValue> out = new ArrayList<>();
             for (ScPeerStatus c : s.directConnections()) {
@@ -333,8 +333,8 @@ final class NetworkPortObject implements ServedObject {
 
     /** The hub function's URIs: derived from the bind address when it names one, none for a wildcard bind. */
     private BACnetValue hubAcceptUris(InetSocketAddress bound) {
-        String bind = config.hub().bindAddress();
-        int port = bound != null ? bound.getPort() : config.hub().port();
+        String bind = config.sc().hub().bindAddress();
+        int port = bound != null ? bound.getPort() : config.sc().hub().port();
         if (bind == null || bind.isEmpty() || isWildcard(bind)) {
             return new BACnetValue.ValueList(List.of());
         }
