@@ -272,7 +272,7 @@ class ServerEventTest {
                     .isEqualTo(new BACnetError(ErrorClass.SERVICES, ErrorCode.INVALID_TIMESTAMP));
             assertThat(errorOf(p.client.acknowledgeAlarm(ServerLoopbackTest.DEVICE, 1, ServerLoopbackTest.AI1,
                     EventState.HIGH_LIMIT, stamp(T1), "operator", now)))
-                    .isEqualTo(new BACnetError(ErrorClass.SERVICES, ErrorCode.NO_ALARM_CONFIGURED));
+                    .isEqualTo(new BACnetError(ErrorClass.OBJECT, ErrorCode.NO_ALARM_CONFIGURED));
             assertThat(errorOf(p.client.acknowledgeAlarm(ServerLoopbackTest.DEVICE, 1,
                     new ObjectIdentifier(ObjectType.ANALOG_VALUE, 9999), EventState.HIGH_LIMIT, stamp(T1),
                     "operator", now)))

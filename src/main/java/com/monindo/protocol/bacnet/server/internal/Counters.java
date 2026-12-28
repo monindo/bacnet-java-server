@@ -34,6 +34,13 @@ final class Counters {
     final LongAdder alarmAcknowledgementsAccepted = new LongAdder();
     final LongAdder alarmAcknowledgementsDenied = new LongAdder();
     final LongAdder stateStoreFailures = new LongAdder();
+    final LongAdder eventNotificationsSent = new LongAdder();
+    final LongAdder eventNotificationsFailed = new LongAdder();
+    final LongAdder eventNotificationsDropped = new LongAdder();
+    final LongAdder scheduledWrites = new LongAdder();
+    final LongAdder scheduledWritesFailed = new LongAdder();
+    final LongAdder timeSynchronizationsSent = new LongAdder();
+    final LongAdder timeSynchronizationsFailed = new LongAdder();
 
     ServerStatistics snapshot(long activeSubscriptions, long objects) {
         return new ServerStatistics(datagramsReceived.sum(), datagramsSent.sum(), datagramsDropped.sum(),
@@ -44,7 +51,9 @@ final class Counters {
                 deviceControlDenied.sum(), timeSynchronizations.sum(), objectManagementAccepted.sum(),
                 objectManagementDenied.sum(), fileWritesAccepted.sum(), fileWritesDenied.sum(),
                 alarmAcknowledgementsAccepted.sum(), alarmAcknowledgementsDenied.sum(),
-                stateStoreFailures.sum());
+                stateStoreFailures.sum(), eventNotificationsSent.sum(), eventNotificationsFailed.sum(),
+                eventNotificationsDropped.sum(), scheduledWrites.sum(), scheduledWritesFailed.sum(),
+                timeSynchronizationsSent.sum(), timeSynchronizationsFailed.sum());
     }
 
 }

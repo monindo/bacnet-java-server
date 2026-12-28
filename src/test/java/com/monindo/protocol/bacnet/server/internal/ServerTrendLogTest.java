@@ -186,9 +186,11 @@ class ServerTrendLogTest {
     @Test
     void sequenceNumbersWrapToOneAfterTheLargestUnsigned32() throws Exception {
         TrendLogObject log = new TrendLogObject(LocalObject.trendLog(9, "wrap").bufferSize(3).build());
-        java.lang.reflect.Field total = TrendLogObject.class.getDeclaredField("totalRecordCount");
+        java.lang.reflect.Field buffer = TrendLogObject.class.getDeclaredField("buffer");
+        buffer.setAccessible(true);
+        java.lang.reflect.Field total = RecordBuffer.class.getDeclaredField("total");
         total.setAccessible(true);
-        total.setLong(log, 0xFFFF_FFFEL);
+        total.setLong(buffer.get(log), 0xFFFF_FFFEL);
         LocalDateTime now = LocalDateTime.of(2026, 12, 5, 10, 0);
         log.add(now, new BACnetValue.Real(1));
         log.add(now, new BACnetValue.Real(2));

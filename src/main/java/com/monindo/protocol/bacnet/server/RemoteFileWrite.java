@@ -10,7 +10,8 @@ import java.util.Optional;
 
 /**
  * An AtomicWriteFile (stream access) received by a {@link BACnetServer} from the network: given to the
- * {@link FileWritePolicy} before it is executed, and to the file-write listener once it was committed.
+ * {@link FileWritePolicy} before it is executed, and to the file-write listener once it was committed. A write of
+ * File_Size, which makes a file shorter, comes as a file write without data: {@code startPosition} is the new size.
  *
  * @param time          when the request was received
  * @param peer          the source address of the request (not authenticated on BACnet/IP: it can be forged)

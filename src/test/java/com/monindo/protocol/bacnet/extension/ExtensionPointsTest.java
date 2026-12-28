@@ -210,6 +210,8 @@ class ExtensionPointsTest {
             write(BOILER, PropertyReference.of(LIMITS), limits);
             assertThat(read(BOILER, LIMITS)).isEqualTo(limits);
             assertThat(read(DEVICE_OBJECT, SITE)).isEqualTo(BACnetValue.CharacterString.of("north"));
+            assertThat(((BACnetValue.ValueList) read(DEVICE_OBJECT, PropertyIdentifier.PROPERTY_LIST)).values())
+                    .as("Property_List names the added property").contains(new BACnetValue.Enumerated(SITE.value()));
 
             assertThat(refused(BOILER, PropertyReference.of(SERIAL), BACnetValue.CharacterString.of("x")))
                     .isEqualTo(ErrorCode.WRITE_ACCESS_DENIED);

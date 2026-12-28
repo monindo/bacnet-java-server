@@ -1,37 +1,35 @@
 package com.monindo.protocol.bacnet.server.internal;
 
 import com.monindo.protocol.bacnet.BACnetValue;
-import com.monindo.protocol.bacnet.ErrorClass;
-import com.monindo.protocol.bacnet.ErrorCode;
 import com.monindo.protocol.bacnet.EventState;
 import com.monindo.protocol.bacnet.EventTransitions;
+import com.monindo.protocol.bacnet.EventType;
+import com.monindo.protocol.bacnet.PropertyReference;
+import com.monindo.protocol.bacnet.PropertyValue;
 import com.monindo.protocol.bacnet.TimeStamp;
 import com.monindo.protocol.bacnet.server.LocalObject;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.PropertyIdentifier;
+import com.monindo.protocol.bacnet.type.ChangeOfReliabilityNotification;
+import com.monindo.protocol.bacnet.type.ChangeOfStateNotification;
+import com.monindo.protocol.bacnet.type.NotificationParameters;
+import com.monindo.protocol.bacnet.type.PropertyStates;
+import com.monindo.protocol.bacnet.type.StatusFlags;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongFunction;
 
 /**
  * State of one analog, binary or multi-state object, with its property model from the
  * standard. Not thread-safe: the {@link ObjectDatabase} lock guards every access.
  *
- * <p>An object built with {@link LocalObject.EventReporting} also has the event-reporting properties (taken from the
- * standard): Event_Enable, Acked_Transitions, Notify_Type, Event_Time_Stamps,
- * Notification_Class, Event_Detection_Enable. Its Event_State is the one the application sets; the transitions are
- * to-offnormal (any state but normal and fault), to-fault and to-normal, in that order in Event_Time_Stamps and in the
- * transition bits.
- *
- * <p>An analog object built with {@link LocalObject.OutOfRange} also has High_Limit, Low_Limit, Deadband, Limit_Enable
- * and Time_Delay, and {@link #evaluate} moves Event_State between normal, high-limit and low-limit from Present_Value:
- * a condition must hold for Time_Delay seconds (the {@link ObjectDatabase} ticks once a second), and the return to
- * normal needs Present_Value to cross the limit by Deadband. The algorithm is skipped in any other state (a fault or
- * an offnormal state the application set) and while Event_Detection_Enable is FALSE.
+ * <p>An object built with {@link LocalObject.EventReporting} also has the event-reporting properties, kept by an
+ * {@link EventStateMachine}. An object built with an event algorithm also has its parameters, kept by a
+ * {@link PointAlgorithm}.
  */
-final class PointObject implements ServedObject {
+final class PointObject implements ServedObject, EventStateMachine.Subject {
 
     /** Properties classified "O" in the property model; every other property present is required (R, W or C). */
     private static final Set<PropertyIdentifier> OPTIONAL = Set.of(PropertyIdentifier.RELIABILITY,
@@ -39,15 +37,10 @@ final class PointObject implements ServedObject {
             PropertyIdentifier.ACTIVE_TEXT, PropertyIdentifier.INACTIVE_TEXT, PropertyIdentifier.STATE_TEXT,
             PropertyIdentifier.EVENT_ENABLE, PropertyIdentifier.ACKED_TRANSITIONS, PropertyIdentifier.NOTIFY_TYPE,
             PropertyIdentifier.EVENT_TIME_STAMPS, PropertyIdentifier.NOTIFICATION_CLASS,
-            PropertyIdentifier.EVENT_DETECTION_ENABLE);
+            PropertyIdentifier.EVENT_DETECTION_ENABLE, PropertyIdentifier.FEEDBACK_VALUE);
 
     private static final Set<PropertyIdentifier> ARRAYS = Set.of(PropertyIdentifier.PROPERTY_LIST,
             PropertyIdentifier.PRIORITY_ARRAY, PropertyIdentifier.STATE_TEXT, PropertyIdentifier.EVENT_TIME_STAMPS);
-
-    /** Transition index of to-offnormal, to-fault and to-normal (Event_Time_Stamps order, transition bit order). */
-    static final int TO_OFFNORMAL = 0;
-    static final int TO_FAULT = 1;
-    static final int TO_NORMAL = 2;
 
     final LocalObject spec;
     private final AddedProperties added;
@@ -61,40 +54,29 @@ final class PointObject implements ServedObject {
     private boolean outOfService;
     private int reliability;
     private boolean overridden;
-    /** Event reporting state; meaningful only when {@code spec.eventReporting()} is present. */
-    private EventState eventState = EventState.NORMAL;
-    private final boolean[] acked = {true, true, true};
-    private final TimeStamp[] eventTimeStamps = {ServerValues.UNSPECIFIED_STAMP, ServerValues.UNSPECIFIED_STAMP,
-            ServerValues.UNSPECIFIED_STAMP};
-    /** The state of the last to-offnormal transition (the one an acknowledgement of it must name). */
-    private EventState offnormalState;
-    private boolean eventDetectionEnable = true;
-    /** The out-of-range algorithm's parameters (writable); meaningful only when {@code spec.outOfRange()} is set. */
-    private float highLimit;
-    private float lowLimit;
-    private float deadband;
-    private boolean highLimitEnable;
-    private boolean lowLimitEnable;
-    private long timeDelay;
-    /** A transition waiting for its Time_Delay: the state it leads to and when its condition began. */
-    private EventState pendingState;
-    private LocalDateTime pendingSince;
+    /** The present value, or the reliability, was given since the object was made: it is not a placeholder. */
+    private boolean valueKnown;
+    private boolean reliabilityKnown;
+    /** The event reporting, or {@code null} without {@code spec.eventReporting()}. */
+    private final EventStateMachine events;
+    /** The event algorithm with its parameters, or {@code null}: the application sets the event state. */
+    private final PointAlgorithm algorithm;
 
+    /** A point that no Notification Class object applies to. */
     PointObject(LocalObject spec) {
+        this(spec, number -> null);
+    }
+
+    /** @param classes the Notification Class object of a number, or {@code null} */
+    PointObject(LocalObject spec, LongFunction<NotificationClassObject> classes) {
         this.spec = spec;
         this.presentValue = spec.presentValue();
         this.measuredValue = spec.presentValue();
         this.priorityArray = spec.access() == LocalObject.Access.COMMANDABLE ? new BACnetValue[16] : null;
         this.added = new AddedProperties(spec.addedProperties());
         this.properties = added.after(buildPropertyList(spec));
-        spec.outOfRange().ifPresent(o -> {
-            this.highLimit = o.highLimit();
-            this.lowLimit = o.lowLimit();
-            this.deadband = o.deadband();
-            this.highLimitEnable = o.highLimitEnable();
-            this.lowLimitEnable = o.lowLimitEnable();
-            this.timeDelay = o.timeDelaySeconds();
-        });
+        this.events = spec.eventReporting().map(r -> new EventStateMachine(this, r, classes)).orElse(null);
+        this.algorithm = PointAlgorithm.of(this);
     }
 
     private PointObject(PointObject o) {
@@ -107,24 +89,51 @@ final class PointObject implements ServedObject {
         this.outOfService = o.outOfService;
         this.reliability = o.reliability;
         this.overridden = o.overridden;
-        this.eventState = o.eventState;
-        System.arraycopy(o.acked, 0, this.acked, 0, acked.length);
-        System.arraycopy(o.eventTimeStamps, 0, this.eventTimeStamps, 0, eventTimeStamps.length);
-        this.offnormalState = o.offnormalState;
-        this.eventDetectionEnable = o.eventDetectionEnable;
-        this.highLimit = o.highLimit;
-        this.lowLimit = o.lowLimit;
-        this.deadband = o.deadband;
-        this.highLimitEnable = o.highLimitEnable;
-        this.lowLimitEnable = o.lowLimitEnable;
-        this.timeDelay = o.timeDelay;
-        this.pendingState = o.pendingState;
-        this.pendingSince = o.pendingSince;
+        this.valueKnown = o.valueKnown;
+        this.reliabilityKnown = o.reliabilityKnown;
+        this.events = o.events == null ? null : new EventStateMachine(o.events, this);
+        this.algorithm = o.algorithm == null ? null : o.algorithm.copy(this);
     }
 
     @Override
     public ServedObject copy() {
         return new PointObject(this);
+    }
+
+    /** The application gave the value, or the network gave it to an object that is out of service. */
+    void valueGiven() {
+        valueKnown = true;
+        if (events != null) {
+            events.valueGiven();
+        }
+    }
+
+    /** The application gave the reliability. */
+    void reliabilityGiven() {
+        reliabilityKnown = true;
+        if (events != null) {
+            events.reliabilityGiven();
+        }
+    }
+
+    /** Whether the present value is only the one that the object was made with. */
+    boolean valueKnown() {
+        return valueKnown;
+    }
+
+    /** Whether the application can still tell that the object has a fault. */
+    boolean reliabilityKnown() {
+        return valueKnown || reliabilityKnown;
+    }
+
+    @Override
+    public boolean waitsAfterRestart(long fault) {
+        return reliabilityValue() != fault && !(isFaultOfValue(fault) ? valueKnown : reliabilityKnown());
+    }
+
+    @Override
+    public boolean isFaultOfValue(long fault) {
+        return fault == EventAlgorithms.MULTI_STATE_FAULT && spec.changeOfState().isPresent();
     }
 
     /** The command in a priority-array slot (1..16) of a commandable object, NULL when empty. */
@@ -188,6 +197,20 @@ final class PointObject implements ServedObject {
                 p.add(PropertyIdentifier.DEADBAND);
                 p.add(PropertyIdentifier.LIMIT_ENABLE);
                 p.add(PropertyIdentifier.TIME_DELAY);
+            } else if (spec.changeOfState().isPresent()) {
+                if (spec.isBinary()) {
+                    p.add(PropertyIdentifier.ALARM_VALUE);
+                } else {
+                    p.add(PropertyIdentifier.ALARM_VALUES);
+                    p.add(PropertyIdentifier.FAULT_VALUES);
+                }
+                p.add(PropertyIdentifier.TIME_DELAY);
+            } else if (spec.commandFailureTimeDelay().isPresent()) {
+                p.add(PropertyIdentifier.FEEDBACK_VALUE);
+                p.add(PropertyIdentifier.TIME_DELAY);
+            }
+            if (spec.timeDelayNormal().isPresent()) {
+                p.add(PropertyIdentifier.TIME_DELAY_NORMAL);
             }
         }
         return p;
@@ -254,7 +277,7 @@ final class PointObject implements ServedObject {
 
     /** Status_Flags {in-alarm, fault, overridden, out-of-service}; in-alarm: Event_State not normal. */
     BACnetValue.BitString statusFlags() {
-        return new BACnetValue.BitString(!eventState.equals(EventState.NORMAL), reliability != 0, overridden,
+        return new BACnetValue.BitString(!eventState().equals(EventState.NORMAL), reliabilityValue() != 0, overridden,
                 outOfService);
     }
 
@@ -280,37 +303,11 @@ final class PointObject implements ServedObject {
         } else if (p.equals(PropertyIdentifier.STATUS_FLAGS)) {
             return statusFlags();
         } else if (p.equals(PropertyIdentifier.EVENT_STATE)) {
-            return new BACnetValue.Enumerated(eventState.value()); // normal unless the application set another
-        } else if (p.equals(PropertyIdentifier.EVENT_ENABLE)) {
-            return reporting().eventEnable().toBitString();
-        } else if (p.equals(PropertyIdentifier.ACKED_TRANSITIONS)) {
-            return ackedTransitions().toBitString();
-        } else if (p.equals(PropertyIdentifier.NOTIFY_TYPE)) {
-            return new BACnetValue.Enumerated(reporting().notifyType().value());
-        } else if (p.equals(PropertyIdentifier.EVENT_TIME_STAMPS)) {
-            List<BACnetValue> stamps = new ArrayList<>(3);
-            for (TimeStamp ts : eventTimeStamps) {
-                stamps.add(ServerValues.timeStampValue(ts));
-            }
-            return new BACnetValue.ValueList(stamps);
-        } else if (p.equals(PropertyIdentifier.NOTIFICATION_CLASS)) {
-            return new BACnetValue.Unsigned(reporting().notificationClass());
-        } else if (p.equals(PropertyIdentifier.EVENT_DETECTION_ENABLE)) {
-            return new BACnetValue.Bool(eventDetectionEnable);
-        } else if (p.equals(PropertyIdentifier.HIGH_LIMIT)) {
-            return new BACnetValue.Real(highLimit);
-        } else if (p.equals(PropertyIdentifier.LOW_LIMIT)) {
-            return new BACnetValue.Real(lowLimit);
-        } else if (p.equals(PropertyIdentifier.DEADBAND)) {
-            return new BACnetValue.Real(deadband);
-        } else if (p.equals(PropertyIdentifier.LIMIT_ENABLE)) {
-            return new BACnetValue.BitString(lowLimitEnable, highLimitEnable); // low-limit-enable, high-limit-enable
-        } else if (p.equals(PropertyIdentifier.TIME_DELAY)) {
-            return new BACnetValue.Unsigned(timeDelay);
+            return new BACnetValue.Enumerated(eventState().value());
         } else if (p.equals(PropertyIdentifier.OUT_OF_SERVICE)) {
             return new BACnetValue.Bool(outOfService);
         } else if (p.equals(PropertyIdentifier.RELIABILITY)) {
-            return new BACnetValue.Enumerated(reliability);
+            return new BACnetValue.Enumerated(reliabilityValue());
         } else if (p.equals(PropertyIdentifier.DESCRIPTION)) {
             return BACnetValue.CharacterString.of(spec.description().orElseThrow());
         } else if (p.equals(PropertyIdentifier.UNITS)) {
@@ -347,6 +344,14 @@ final class PointObject implements ServedObject {
             int prio = currentCommandPriority();
             return prio == 0 ? BACnetValue.Null.INSTANCE : new BACnetValue.Unsigned(prio);
         }
+        BACnetValue event = events == null ? null : events.read(p);
+        if (event != null) {
+            return event;
+        }
+        BACnetValue parameter = algorithm == null ? null : algorithm.read(p);
+        if (parameter != null) {
+            return parameter;
+        }
         throw new IllegalStateException("property not in the model: " + p);
     }
 
@@ -361,234 +366,128 @@ final class PointObject implements ServedObject {
     // ---- event reporting --------------------------------------------------------------------------------------
 
     boolean hasEventReporting() {
-        return spec.eventReporting().isPresent();
+        return events != null;
     }
 
-    private LocalObject.EventReporting reporting() {
-        return spec.eventReporting().orElseThrow();
+    @Override
+    public EventStateMachine events() {
+        return events;
     }
 
     EventState eventState() {
-        return eventState;
+        return events == null ? EventState.NORMAL : events.state();
     }
 
     EventTransitions ackedTransitions() {
-        return new EventTransitions(acked[TO_OFFNORMAL], acked[TO_FAULT], acked[TO_NORMAL]);
+        return events.acked();
     }
 
     List<TimeStamp> eventTimeStamps() {
-        return List.of(eventTimeStamps);
+        return events.stamps();
     }
 
-    /** The transition that leads to {@code state}: to-normal, to-fault, or to-offnormal for any other state. */
-    static int transition(EventState state) {
-        if (state.equals(EventState.NORMAL)) {
-            return TO_NORMAL;
-        }
-        return state.equals(EventState.FAULT) ? TO_FAULT : TO_OFFNORMAL;
-    }
-
-    /**
-     * Sets Event_State: a change records the transition's time stamp and clears its acknowledged bit when the object's
-     * event reporting requires an acknowledgement of it.
-     *
-     * @return {@code false} when the state did not change, or Event_Detection_Enable is FALSE
-     */
+    /** Sets Event_State for the application, see {@link EventStateMachine#force}. */
     boolean setEventState(EventState state, LocalDateTime time) {
-        if (!eventDetectionEnable || state.equals(eventState)) {
-            return false;
-        }
-        int t = transition(state);
-        eventState = state;
-        eventTimeStamps[t] = ServerValues.stamp(time);
-        EventTransitions required = reporting().ackRequired();
-        acked[t] = !(t == TO_OFFNORMAL ? required.toOffnormal() : t == TO_FAULT ? required.toFault()
-                : required.toNormal());
-        if (t == TO_OFFNORMAL) {
-            offnormalState = state;
-        }
-        return true;
+        return events.force(state, time);
     }
 
-    /** Whether Event_Detection_Enable is TRUE: only then does the object detect and summarise events. */
-    boolean detectsEvents() {
-        return eventDetectionEnable;
+    /** Reliability: the fault that the application gave, else the one that the fault algorithm finds. */
+    @Override
+    public long reliabilityValue() {
+        return reliability != 0 || algorithm == null || !events.detects() ? reliability : algorithm.fault();
+    }
+
+    @Override
+    public StatusFlags flags() {
+        return new StatusFlags(!eventState().equals(EventState.NORMAL), reliabilityValue() != 0, overridden,
+                outOfService);
+    }
+
+    @Override
+    public EventAlgorithm algorithm() {
+        return algorithm;
+    }
+
+    /** The property values of a fault: Present_Value, then Feedback_Value of an output that has it. */
+    @Override
+    public NotificationParameters faultValues() {
+        List<PropertyValue> values = new ArrayList<>();
+        values.add(new PropertyValue(PropertyReference.of(PropertyIdentifier.PRESENT_VALUE), effectivePresentValue(),
+                null));
+        if (algorithm instanceof CommandFailureAlgorithm c) {
+            values.add(new PropertyValue(PropertyReference.of(PropertyIdentifier.FEEDBACK_VALUE), c.feedbackValue(),
+                    null));
+        }
+        return new NotificationParameters.OfChangeOfReliability(
+                new ChangeOfReliabilityNotification(reliabilityValue(), flags(), values));
+    }
+
+    /** The new state of a binary or multi-state point that declares change-of-state; nothing for any other point. */
+    @Override
+    public NotificationParameters forcedValues() {
+        return spec.isAnalog()
+                || !spec.eventReporting().orElseThrow().eventType().equals(EventType.CHANGE_OF_STATE) ? null
+                : changeOfState(flags());
+    }
+
+    /** Present_Value of a binary or multi-state point as the values of a change-of-state notification. */
+    NotificationParameters changeOfState(StatusFlags flags) {
+        PropertyStates state = spec.isBinary() ? new PropertyStates.OfBinaryValue(stateNumber())
+                : new PropertyStates.OfUnsignedValue(stateNumber());
+        return new NotificationParameters.OfChangeOfState(new ChangeOfStateNotification(state, flags));
+    }
+
+    /** Present_Value of a binary point (0 or 1) or of a multi-state point (from 1). */
+    int stateNumber() {
+        BACnetValue pv = effectivePresentValue();
+        return (int) (pv instanceof BACnetValue.Enumerated e ? e.value() : ((BACnetValue.Unsigned) pv).value());
+    }
+
+    /** Checks a written value that has the datatype and the range of Present_Value. */
+    void checkState(BACnetValue value) throws PropertyException {
+        String bad = spec.checkPresentValue(value);
+        if (bad != null) {
+            throw "datatype".equals(bad) ? PropertyException.invalidDatatype() : PropertyException.valueOutOfRange();
+        }
     }
 
     /**
-     * Puts Event_State, the time stamps and Acked_Transitions back to their initial values. This is not a transition.
+     * Takes Feedback_Value from the application.
      *
-     * @return {@code true} when Event_State changed
+     * @throws IllegalArgumentException when the object has no Feedback_Value, or the value does not fit
      */
-    private boolean resetEvents() {
-        boolean changed = !eventState.equals(EventState.NORMAL);
-        eventState = EventState.NORMAL;
-        offnormalState = null;
-        Arrays.fill(acked, true);
-        Arrays.fill(eventTimeStamps, ServerValues.UNSPECIFIED_STAMP);
-        return changed;
-    }
-
-    /** Whether the object carries the out-of-range algorithm. */
-    boolean hasOutOfRange() {
-        return spec.outOfRange().isPresent();
+    void feedback(BACnetValue value) {
+        if (!(algorithm instanceof CommandFailureAlgorithm c)) {
+            throw new IllegalArgumentException(spec.identifier() + " has no command-failure algorithm");
+        }
+        String bad = spec.checkPresentValue(value);
+        if (bad != null) {
+            throw new IllegalArgumentException("feedback has the wrong " + bad + " for " + spec.identifier());
+        }
+        c.feedback(value);
     }
 
     /**
-     * Runs the out-of-range algorithm at {@code now}: arms, keeps or fires a transition after Time_Delay.
-     *
-     * @return {@code true} when Event_State changed
-     */
-    boolean evaluate(LocalDateTime now) {
-        if (!hasOutOfRange() || !eventDetectionEnable) {
-            return false;
-        }
-        EventState current = eventState;
-        if (!current.equals(EventState.NORMAL) && !current.equals(EventState.HIGH_LIMIT)
-                && !current.equals(EventState.LOW_LIMIT)) {
-            clearPending();
-            return false; // a fault or an offnormal state the application set: not this algorithm's
-        }
-        float pv = ((BACnetValue.Real) effectivePresentValue()).value();
-        EventState wanted = wantedState(current, pv);
-        if (wanted.equals(current)) {
-            clearPending();
-            return false;
-        }
-        if (timeDelay == 0) {
-            clearPending();
-            return setEventState(wanted, now);
-        }
-        if (!wanted.equals(pendingState)) {
-            pendingState = wanted;
-            pendingSince = now;
-            return false;
-        }
-        if (now.isBefore(pendingSince.plusSeconds(timeDelay))) {
-            return false;
-        }
-        clearPending();
-        return setEventState(wanted, now);
-    }
-
-    private EventState wantedState(EventState current, float pv) {
-        boolean above = highLimitEnable && pv > highLimit;
-        boolean below = lowLimitEnable && pv < lowLimit;
-        if (current.equals(EventState.HIGH_LIMIT)) {
-            if (highLimitEnable && pv >= highLimit - deadband) {
-                return below ? EventState.LOW_LIMIT : EventState.HIGH_LIMIT;
-            }
-            return below ? EventState.LOW_LIMIT : EventState.NORMAL;
-        }
-        if (current.equals(EventState.LOW_LIMIT)) {
-            if (lowLimitEnable && pv <= lowLimit + deadband) {
-                return above ? EventState.HIGH_LIMIT : EventState.LOW_LIMIT;
-            }
-            return above ? EventState.HIGH_LIMIT : EventState.NORMAL;
-        }
-        return above ? EventState.HIGH_LIMIT : below ? EventState.LOW_LIMIT : EventState.NORMAL;
-    }
-
-    private void clearPending() {
-        pendingState = null;
-        pendingSince = null;
-    }
-
-    /**
-     * Writes one of Event_Detection_Enable, High_Limit, Low_Limit, Deadband, Limit_Enable or Time_Delay, then runs the
-     * algorithm again.
+     * Writes one of the properties that {@link #isEventWritable} names, then runs the algorithms again.
      *
      * @return {@code true} when Event_State changed
      * @throws PropertyException property / invalid-data-type, property / value-out-of-range
      */
     boolean writeEventProperty(PropertyIdentifier p, BACnetValue value, LocalDateTime now) throws PropertyException {
-        if (p.equals(PropertyIdentifier.EVENT_DETECTION_ENABLE)) {
-            if (!(value instanceof BACnetValue.Bool b)) {
-                throw PropertyException.invalidDatatype();
-            }
-            eventDetectionEnable = b.value();
-            clearPending();
-            return !eventDetectionEnable && resetEvents();
+        if (EventStateMachine.isWritable(p)) {
+            return events.write(p, value);
         }
-        if (p.equals(PropertyIdentifier.LIMIT_ENABLE)) {
-            if (!(value instanceof BACnetValue.BitString bits)) {
-                throw PropertyException.invalidDatatype();
-            }
-            if (bits.length() != 2) {
-                throw PropertyException.valueOutOfRange();
-            }
-            lowLimitEnable = bits.get(0);
-            highLimitEnable = bits.get(1);
-        } else if (p.equals(PropertyIdentifier.TIME_DELAY)) {
-            if (!(value instanceof BACnetValue.Unsigned u)) {
-                throw PropertyException.invalidDatatype();
-            }
-            if (u.value() < 0 || u.value() > LocalObject.OutOfRange.MAX_TIME_DELAY) {
-                throw PropertyException.valueOutOfRange();
-            }
-            timeDelay = u.value();
-        } else {
-            if (!(value instanceof BACnetValue.Real r)) {
-                throw PropertyException.invalidDatatype();
-            }
-            float v = r.value();
-            if (!Float.isFinite(v)) {
-                throw PropertyException.valueOutOfRange();
-            }
-            if (p.equals(PropertyIdentifier.HIGH_LIMIT)) {
-                if (v < lowLimit) {
-                    throw PropertyException.valueOutOfRange();
-                }
-                highLimit = v;
-            } else if (p.equals(PropertyIdentifier.LOW_LIMIT)) {
-                if (v > highLimit) {
-                    throw PropertyException.valueOutOfRange();
-                }
-                lowLimit = v;
-            } else {
-                if (v < 0) {
-                    throw PropertyException.valueOutOfRange();
-                }
-                deadband = v;
-            }
-        }
-        clearPending();
-        return evaluate(now);
+        algorithm.write(p, value);
+        events.clearPending();
+        return events.evaluate(now);
     }
 
     /** The properties {@link #writeEventProperty} accepts on this object. */
     boolean isEventWritable(PropertyIdentifier p) {
-        if (p.equals(PropertyIdentifier.EVENT_DETECTION_ENABLE)) {
+        if (EventStateMachine.isWritable(p)) {
             return hasEventReporting();
         }
-        return hasOutOfRange() && (p.equals(PropertyIdentifier.HIGH_LIMIT) || p.equals(PropertyIdentifier.LOW_LIMIT)
-                || p.equals(PropertyIdentifier.DEADBAND) || p.equals(PropertyIdentifier.LIMIT_ENABLE)
-                || p.equals(PropertyIdentifier.TIME_DELAY));
-    }
-
-    /**
-     * AcknowledgeAlarm: the state acknowledged must be the one of the transition's last occurrence (for a to-offnormal
-     * transition, {@code offnormal} stands for any of them), and the time stamp the one recorded for it.
-     *
-     * @return {@code true} when the transition was unacknowledged and now is acknowledged, {@code false} when it
-     *         already was
-     * @throws PropertyException services / invalid-timestamp for a time stamp that is not the transition's, services /
-     *                           invalid-event-state for a to-offnormal state other than the one that occurred
-     */
-    boolean acknowledge(EventState state, TimeStamp timeStamp) throws PropertyException {
-        int t = transition(state);
-        TimeStamp recorded = eventTimeStamps[t];
-        if (recorded.equals(ServerValues.UNSPECIFIED_STAMP) || !recorded.equals(timeStamp)) {
-            throw new PropertyException(ErrorClass.SERVICES, ErrorCode.INVALID_TIMESTAMP);
-        }
-        if (t == TO_OFFNORMAL && !state.equals(EventState.OFFNORMAL) && !state.equals(offnormalState)) {
-            throw new PropertyException(ErrorClass.SERVICES, ErrorCode.INVALID_EVENT_STATE);
-        }
-        if (acked[t]) {
-            return false;
-        }
-        acked[t] = true;
-        return true;
+        return algorithm != null && algorithm.isWritable(p);
     }
 
     // ---- mutations (database lock held) -----------------------------------------------------------------------

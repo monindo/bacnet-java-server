@@ -1,5 +1,9 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.PropertyIdentifier;
+import com.monindo.protocol.bacnet.PropertyReference;
+import com.monindo.protocol.bacnet.server.RemoteWrite;
+import com.monindo.protocol.bacnet.server.WritePolicy;
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.apdu.ErrorCodec;
 import com.monindo.protocol.bacnet.BACnetError;
@@ -110,6 +114,27 @@ abstract class ServiceHandler {
                     + "), and fromAddresses(..) refuses an unknown requester";
         }
         return "refused by the " + name;
+    }
+
+    /**
+     * Asks the write policy about each member that a write gives to a Schedule object: the schedule writes it for the
+     * requester. {@code null} when the policy permits them all, or when the write is about something else.
+     */
+    String refusedTarget(RemoteWrite w) {
+        WritePolicy policy = config.access().writePolicy();
+        for (DatabaseSchedules.Remote t : database.schedules().newTargets(w.object(), w.property().property(),
+                w.value())) {
+            PropertyIdentifier p = t.target().propertyIdentifier();
+            RemoteWrite indirect = new RemoteWrite(w.time(), w.peer(), t.target().objectIdentifier(),
+                    t.target().propertyArrayIndex().map(i -> PropertyReference.of(p, i))
+                            .orElseGet(() -> PropertyReference.of(p)), t.value(), t.priority(), w.requester());
+            String refused = refusal(policy::permits, indirect, "write policy", policy == WritePolicy.denyAll(),
+                    w.peer(), w.requester() != null);
+            if (refused != null) {
+                return "the schedule would write " + t.target().objectIdentifier() + " " + p.name() + ": " + refused;
+            }
+        }
+        return null;
     }
 
     /** Error PDU echoing the request's invoke id and service choice. */

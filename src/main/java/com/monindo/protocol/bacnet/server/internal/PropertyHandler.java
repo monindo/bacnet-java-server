@@ -1,5 +1,7 @@
 package com.monindo.protocol.bacnet.server.internal;
 
+import com.monindo.protocol.bacnet.server.FileWritePolicy;
+import com.monindo.protocol.bacnet.server.RemoteFileWrite;
 import com.monindo.protocol.bacnet.server.WriteHandler;
 import com.monindo.protocol.bacnet.server.WritePolicy;
 import com.monindo.protocol.bacnet.apdu.PropertyCodec;
@@ -11,7 +13,9 @@ import com.monindo.protocol.bacnet.ReadRangeResult;
 import com.monindo.protocol.bacnet.ErrorClass;
 import com.monindo.protocol.bacnet.ErrorCode;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
+import com.monindo.protocol.bacnet.ObjectType;
 import com.monindo.protocol.bacnet.Priority;
+import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.server.RemoteWrite;
 import com.monindo.protocol.bacnet.apdu.Apdu;
 import com.monindo.protocol.bacnet.codec.DecodeException;
@@ -104,7 +108,7 @@ final class PropertyHandler extends ServiceHandler {
         int capacity = limits.maxSegmentsPerResponse() * DeviceObject.MAX_APDU;
         RangeCodec.ReadRangeRequest req = RangeCodec.decodeReadRange(c.parameters(), decodeLimits);
         try {
-            TrendLogObject.Selection selection = database.logs().readRange(req.object(), req.property(),
+            RecordBuffer.Selection<? extends RecordBuffer.Entry> selection = database.logs().readRange(req.object(), req.property(),
                     req.range());
             ReadRangeResult result = EventAndLogAnswers.readRange(req.object(), req.property(), selection,
                     answerBudget(c));
@@ -148,6 +152,15 @@ final class PropertyHandler extends ServiceHandler {
         WritePolicy policy = config.access().writePolicy();
         String refused = refusal(policy::permits, w, "write policy", policy == WritePolicy.denyAll(), source,
                 w.requester() != null);
+        if (refused == null && isFileSize(w)) {
+            // A shorter file loses content: whoever may not write the content may not do this either.
+            FileWritePolicy files = config.access().fileWritePolicy();
+            refused = refusal(files::permits, shortened(w), "file-write policy", files == FileWritePolicy.denyAll(),
+                    source, w.requester() != null);
+        }
+        if (refused == null) {
+            refused = refusedTarget(w);
+        }
         String what = object + " " + req.reference().property().name()
                 + (priority != null ? " @" + priority.level() : "");
         WriteHandler handler = config.access().writeHandler();
@@ -206,6 +219,17 @@ final class PropertyHandler extends ServiceHandler {
         return new BACnetError(ErrorClass.SECURITY, ErrorCode.WRITE_ACCESS_DENIED);
     }
 
+    private static boolean isFileSize(RemoteWrite w) {
+        return w.object().type().equals(ObjectType.FILE) && w.property().property().equals(PropertyIdentifier.FILE_SIZE);
+    }
+
+    /** A write of File_Size as a file write: no data, at the new end of the file. */
+    private static RemoteFileWrite shortened(RemoteWrite w) {
+        long size = w.value() instanceof BACnetValue.Unsigned u ? u.value() : 0;
+        return new RemoteFileWrite(w.time(), w.peer(), w.object(), size, new BACnetValue.OctetString(new byte[0]),
+                w.requester());
+    }
+
     private BACnetError apply(Checked checked) {
         RemoteWrite w = checked.write();
         try {
@@ -223,6 +247,10 @@ final class PropertyHandler extends ServiceHandler {
         Consumer<RemoteWrite> listener = config.access().writeListener();
         if (listener != null) {
             callback(() -> listener.accept(checked.write()));
+        }
+        Consumer<RemoteFileWrite> files = config.access().fileWriteListener();
+        if (files != null && isFileSize(checked.write())) {
+            callback(() -> files.accept(shortened(checked.write())));
         }
     }
 

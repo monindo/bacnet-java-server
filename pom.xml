@@ -4,7 +4,7 @@
 
     <groupId>com.monindo.protocol</groupId>
     <artifactId>bacnet-server</artifactId>
-    <version>0.2.0</version>
+    <version>0.2.1</version>
     <packaging>jar</packaging>
 
     <name>bacnet-server</name>
@@ -31,7 +31,7 @@
         <connection>scm:git:https://github.com/monindo/bacnet-java-server.git</connection>
         <developerConnection>scm:git:https://github.com/monindo/bacnet-java-server.git</developerConnection>
         <url>https://github.com/monindo/bacnet-java-server</url>
-        <tag>v0.2.0</tag>
+        <tag>v0.2.1</tag>
     </scm>
 
     <properties>
@@ -40,7 +40,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <!-- Reproducible builds: fixed entry timestamps in the JAR. -->
-        <project.build.outputTimestamp>2026-12-24T23:06:08Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-28T14:26:46Z</project.build.outputTimestamp>
 
         <!-- Knowledge base used by the KB-backed tests (internal/bacnet/knowledge-base-consumption.md). -->
         <bacnet.kb.dir>${project.basedir}/../bacnet-specs/knowledge-base</bacnet.kb.dir>
@@ -50,8 +50,8 @@
         <interop.runId />
 
         <!-- Sibling modules (build order: bacnet-common, bacnet-client, bacnet-server). -->
-        <bacnet-common.version>0.2.0</bacnet-common.version>
-        <bacnet-client.version>0.2.0</bacnet-client.version>
+        <bacnet-common.version>0.2.1</bacnet-common.version>
+        <bacnet-client.version>0.2.1</bacnet-client.version>
         <!-- Test dependencies (test scope only). -->
         <junit.version>6.0.3</junit.version>
         <assertj.version>3.27.7</assertj.version>

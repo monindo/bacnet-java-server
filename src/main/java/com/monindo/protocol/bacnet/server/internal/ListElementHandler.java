@@ -8,6 +8,8 @@ import com.monindo.protocol.bacnet.BACnetValue;
 import com.monindo.protocol.bacnet.ErrorClass;
 import com.monindo.protocol.bacnet.ErrorCode;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
+import com.monindo.protocol.bacnet.ObjectType;
+import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.PropertyReference;
 import com.monindo.protocol.bacnet.apdu.Apdu;
 import com.monindo.protocol.bacnet.apdu.ObjectManagementCodec;
@@ -54,6 +56,11 @@ final class ListElementHandler extends ServiceHandler {
         ListElementPolicy policy = config.handlers().listElements();
         String refused = refusal(policy::permits, change, "list-element policy", policy == ListElementPolicy.denyAll(),
                 source, true);
+        if (refused == null && !removal) {
+            // The write policy decides about the members that a schedule gets, however the request adds them.
+            refused = refusedTarget(new RemoteWrite(change.time(), source, object, property, req.listOfElements(), null,
+                    requester(source)));
+        }
         if (refused != null) {
             stats.writesDenied.increment();
             diagnostics.emit(Kind.WRITE_DENIED, source, what + ": " + refused);
@@ -113,6 +120,9 @@ final class ListElementHandler extends ServiceHandler {
                                 BACnetValue current, boolean array, PropertyReference property) throws Refused {
         boolean removal = c.serviceChoice() == ServiceChoice.REMOVE_LIST_ELEMENT;
         try {
+            if (isSubscriptions(object, property)) {
+                return SubscribedRecipients.changed(current, req.listOfElements(), removal);
+            }
             Datatype<?> datatype = PropertyDatatypes
                     .of(object.type(), property.property(), property.arrayIndex()).orElse(null);
             if (array && property.arrayIndex().isEmpty() || !(current instanceof BACnetValue.ValueList)) {
@@ -134,9 +144,17 @@ final class ListElementHandler extends ServiceHandler {
                 }
             }
             return flatten(list);
+        } catch (SubscribedRecipients.NotFound e) {
+            throw new Refused(ErrorClass.SERVICES, ErrorCode.LIST_ELEMENT_NOT_FOUND, e.element());
         } catch (BACnetProtocolException e) {
             throw new Refused(ErrorClass.PROPERTY, ErrorCode.INVALID_DATA_TYPE, 0);
         }
+    }
+
+    /** The subscriptions of a Notification Forwarder: a part of the entry identifies it. */
+    private static boolean isSubscriptions(ObjectIdentifier object, PropertyReference property) {
+        return object.type().equals(ObjectType.NOTIFICATION_FORWARDER) && property.arrayIndex().isEmpty()
+                && property.property().equals(PropertyIdentifier.SUBSCRIBED_RECIPIENTS);
     }
 
     private Answer done(Apdu.ConfirmedRequest c, RemoteListChange change, BACnetValue written, String what) {
@@ -145,10 +163,20 @@ final class ListElementHandler extends ServiceHandler {
         Consumer<RemoteWrite> listener = config.access().writeListener();
         if (listener != null) {
             RemoteWrite done = new RemoteWrite(change.time(), change.peer(), change.object(), change.property(),
-                    written, null, requester(change.peer()));
+                    isSubscriptions(change.object(), change.property()) ? asRead(change, written) : written, null,
+                    requester(change.peer()));
             callback(() -> listener.accept(done));
         }
         return Answer.of(new Apdu.SimpleAck(c.invokeId(), c.serviceChoice()));
+    }
+
+    /** The list as a client reads it: what is written has marks for the entries that did not change. */
+    private BACnetValue asRead(RemoteListChange change, BACnetValue written) {
+        try {
+            return database.read(change.object(), change.property());
+        } catch (PropertyException e) {
+            return written; // the object is gone
+        }
     }
 
     /**

@@ -406,14 +406,14 @@ final class StatePersistence {
     }
 
     private void flushIfDue() {
-        boolean requested;
-        synchronized (monitor) {
-            requested = flushRequested;
-        }
+        boolean requested = flushRequested();
         if (!requested && System.nanoTime() - lastFlush < FLUSH_INTERVAL_NANOS) {
             return;
         }
-        if (database.state == null || !database.locked(database.state::hasDirty)) {
+        if (database.state == null || !database.locked(() -> {
+            database.state.trendsDue(requested);
+            return database.state.hasDirty();
+        })) {
             flushed();
             return;
         }
@@ -442,6 +442,12 @@ final class StatePersistence {
         } finally {
             slot.release();
             flushed();
+        }
+    }
+
+    private boolean flushRequested() {
+        synchronized (monitor) {
+            return flushRequested;
         }
     }
 

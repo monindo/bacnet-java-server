@@ -14,6 +14,11 @@ for exact names and defaults, and the explanation to understand the design.
 
 | Page | Content |
 |---|---|
+| [Send alarm notifications](how-to/send-alarm-notifications.md) | Detect alarms and send them to recipients |
+| [Collect events from other devices](how-to/collect-events-from-other-devices.md) | Record the events of other devices and pass them on |
+| [Run schedules](how-to/run-schedules.md) | Write values at given times and on special dates |
+| [Record trends](how-to/record-trends.md) | Keep a history of values that clients can read |
+| [Send the time to other devices](how-to/send-the-time.md) | Keep the clocks of other devices correct |
 | [Keep changes across restarts](how-to/persist-state.md) | Keep changes from clients across restarts |
 | [Add proprietary properties and objects](how-to/add-proprietary-properties.md) | Publish proprietary properties and object types |
 | [Handle list changes, messages and commands](how-to/handle-services.md) | List changes, messages and commands from clients |

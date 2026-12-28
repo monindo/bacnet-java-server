@@ -11,7 +11,7 @@
 | `port(int)` | 47808 | 0..65535 (0 = ephemeral, tests) |
 | `broadcastAddress(InetAddress)` / `broadcastPort(int)` | directed broadcast of the bound interface / the local port (47808 if ephemeral) | destination of broadcast I-Am |
 | `multicastGroup(InetAddress)` | `ff02::bac0` | BACnet/IPv6 only; `broadcastAddress` and `broadcastPort` are refused there |
-| `apduTimeout(Duration)` / `retries(int)` / `segmentTimeout(Duration)` | 3 s / 3 / the APDU timeout | published in the Device object; used for segmented responses and confirmed notifications |
+| `apduTimeout(Duration)` / `retries(int)` / `segmentTimeout(Duration)` | 3 s / 3 / the APDU timeout | published in the Device object; used for segmented responses and confirmed notifications. The server waits four segment timeouts for the next segment of a segmented request |
 | `writePolicy(WritePolicy)` | `WritePolicy.denyAll()` | **security default**: decides WriteProperty and WritePropertyMultiple |
 | `stateStore(StateStore)` | none (nothing survives a restart) | a change from a client is answered only after the store committed it; see [keep changes across restarts](../how-to/persist-state.md) |
 | `deviceProperty(PropertyIdentifier, BACnetValue)` | none | a read-only proprietary property of the Device object; see [proprietary properties](../how-to/add-proprietary-properties.md) |
@@ -22,11 +22,17 @@
 | `reinitializeHandler(Consumer<RemoteDeviceControl.Reinitialize>)` | none (ReinitializeDevice refused) | called after the SimpleACK, on the callback executor |
 | `objectManagementPolicy(ObjectManagementPolicy)` | `ObjectManagementPolicy.denyAll()` | **security default**: decides CreateObject and DeleteObject (the Device object is never deleted) |
 | `objectManagementListener(Consumer<RemoteObjectManagement>)` | none | called after each executed CreateObject (with the identifier created) and DeleteObject, on the callback executor |
-| `fileWritePolicy(FileWritePolicy)` | `FileWritePolicy.denyAll()` | **security default**: decides AtomicWriteFile |
-| `fileWriteListener(Consumer<RemoteFileWrite>)` | none | called after each committed AtomicWriteFile, on the callback executor |
+| `fileWritePolicy(FileWritePolicy)` | `FileWritePolicy.denyAll()` | **security default**: decides AtomicWriteFile, and with the `writePolicy` a write of File_Size, which makes a file shorter |
+| `fileWriteListener(Consumer<RemoteFileWrite>)` | none | called after each committed AtomicWriteFile or write of File_Size (no data, the new size as start position), on the callback executor |
 | `alarmAcknowledgementPolicy(AlarmAcknowledgementPolicy)` | `AlarmAcknowledgementPolicy.denyAll()` | **security default**: decides AcknowledgeAlarm |
 | `alarmAcknowledgementListener(Consumer<RemoteAlarmAcknowledgement>)` | none | called after each applied AcknowledgeAlarm, on the callback executor |
 | `listElementPolicy(ListElementPolicy)` | `ListElementPolicy.denyAll()` | **security default**: decides AddListElement and RemoveListElement |
+| `allowBroadcastRecipients(boolean)` | `false` | **security default**: a broadcast address in a Recipient_List is refused; with `true`, each alarm can go to every device of a network. For the recipients of `timeMaster`, it applies to a client only |
+| `allowRemoteScheduleTargets(boolean)` | `false` | **security default**: a member of a Schedule on another device is refused; with `true`, a client that can write the member list makes this server write to other devices. Some devices [refuse the priority](../how-to/run-schedules.md#if-the-device-refuses-the-priority) of these writes |
+| `allowRemoteLogMembers(boolean)` | `false` | **security default**: a logged property of another device is refused; with `true`, a client that can write the members of a Trend Log Multiple makes this server read other devices; see [how to record trends](../how-to/record-trends.md) |
+| `scheduledWriteListener(Consumer<ScheduledWrite>)` | none | called after each write of a Schedule and for each new failure, on the callback executor; see [how to run schedules](../how-to/run-schedules.md) |
+| `timeMaster(TimeMaster)` | none (the server sends no time) | the server sends its time to other devices, and the Device object has the settings; a client can change them only with the policies above; see [how to send the time](../how-to/send-the-time.md) |
+| `clock(Clock)` | the clock and the time zone of the computer | the time of the schedules, the logs, the events, the time master and the Device object; read at least once a second; must be thread-safe and must not block |
 | `privateTransferHandler`, `textMessageHandler`, `lifeSafetyHandler`, `writeGroupListener`, `youAreListener`, `whoAmIListener`, `auditNotificationHandler`, `auditLogQueryHandler`, `authRequestHandler` | none (not executed) | see [how to handle services](../how-to/handle-services.md) |
 | `timeSyncListener(Consumer<TimeSynchronization>)` | none (counted, discarded, not in Protocol_Services_Supported) | called on the callback executor; the server sets no clock |
 | `peerFilter(Predicate<InetSocketAddress>)` | none (every source) | drops datagrams before decoding; a request through a router is also tested on its requester, and dropped when the requester is unknown (see `fromAddresses` in [the API page](api-overview.md)); a dropped request sent to the server alone raises `PEER_REFUSED`, once per peer and minute, and a dropped broadcast is only counted; runs on the receive thread and must not block; refused on a data link |
@@ -74,8 +80,9 @@ segmented response limits below apply in both cases.
 |---|---|---|
 | `maxObjects` | 10000 | `addObject` throws `IllegalStateException`; CreateObject gets resources/no-space-for-object |
 | `maxFileSize` | 1 MiB (0..64 MiB) | a File object with a larger maximum or content is refused by `addObject`; AtomicWriteFile past a file's maximum gets services/file-full |
-| `maxLogBufferSize` | 10000 records (1..1000000) | a Trend Log with a larger Buffer_Size is refused by `addObject` |
-| `minLogIntervalSeconds` | 1 (1..86400) | a Trend Log with a shorter Log_Interval is refused by `addObject`; a write of Log_Interval below it gets property/value-out-of-range |
+| `maxLogBufferSize` | 10000 records (1..1000000) | a Trend Log, a Trend Log Multiple or an Event Log with a larger Buffer_Size is refused by `addObject` |
+| `minLogIntervalSeconds` | 1 (1..86400) | a Trend Log or a Trend Log Multiple with a shorter Log_Interval is refused by `addObject`; a write of Log_Interval below it gets property/value-out-of-range |
+| `maxLogMembers` | 32 (1..1000) | members of a Trend Log Multiple: a longer list gets Error resources/no-space-to-write-property; `addObject` refuses it. A log holds at most Buffer_Size × members values |
 | `maxWriteHandlerTime` | 2 s (100 ms..60 s) | with a `writeHandler`: the longest wait for it; then Error device/operational-problem, and the write is never applied |
 | `stateCommitTimeout` | 2 s (100 ms..60 s) | with a `stateStore`: a commit that takes longer is not answered; a request that waits longer for a busy store gets Error device/device-busy |
 | `maxQueuedRequests` | 256 | request dropped (no answer, counted) |
@@ -85,6 +92,11 @@ segmented response limits below apply in both cases.
 | `maxIAmPerSecond` | 10 | Who-Is or Who-Has not answered, `RATE_LIMITED` event |
 | `maxCovSubscriptions` / `maxCovSubscriptionsPerPeer` | 256 / 32 | Error resources/no-space-to-add-list-element |
 | waiting confirmed notifications (not a setting) | 4096, or `maxCovSubscriptions` when larger; 64 per subscriber | notification counted in `covNotificationsFailed`; on a shared node, the bound of the node applies |
+| `maxRecipientsPerClass` | 32 | a longer Recipient_List of a Notification Class or a forwarder, a longer Subscribed_Recipients, or a longer list of the time master: Error no-space-to-write-property or no-space-to-add-list-element; `addObject` refuses it |
+| `maxPendingNotifications` | 1000, and as many forwarded ones | the oldest waiting event notification is dropped, counted in `eventNotificationsDropped`, with a `NOTIFICATION_UNDELIVERED` event |
+| `maxNotificationsPerSecond` | 20 | for each recipient; more event notifications wait |
+| `maxScheduleEntries` | 1000 (7..100000) | time values and special events of a Schedule together, or entries of a Date_List: a longer configuration gets Error resources/no-space-to-write-property or no-space-to-add-list-element; `addObject` refuses it |
+| `maxScheduleTargets` | 32 (1..1000) | members of a Schedule: as above |
 | `maxCovLifetime` | 24 h (8 h..30 days) | longer lifetime: Error services/value-out-of-range |
 | `maxSegmentsPerResponse` | 64 (2, 4, 8, 16, 32, 64) | Abort buffer-overflow |
 | `maxSegmentedResponses` / `maxSegmentedResponsesPerPeer` | 16 / 4 | Abort out-of-resources |

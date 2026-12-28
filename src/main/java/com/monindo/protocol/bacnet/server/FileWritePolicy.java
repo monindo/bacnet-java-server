@@ -11,6 +11,9 @@ import java.util.Set;
  * installs a policy. A file built read-only is refused whatever the policy says. AtomicReadFile is a read, like
  * ReadProperty, and is not subject to this policy.
  *
+ * <p>A write of File_Size makes a file shorter: 0 empties it. It needs the consent of the {@link WritePolicy}, as every
+ * WriteProperty, and then of this policy, which gets a {@link RemoteFileWrite} without data at the new size.
+ *
  * <p>The policy runs on a request worker of the server before any check of the object model. It may be called
  * from several workers at once, for different peers: make it thread-safe. A slow policy delays the later requests of
  * the same peer, and can delay other requests that ask a policy, but never a read (see

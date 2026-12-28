@@ -13,8 +13,10 @@ import com.monindo.protocol.bacnet.server.RemoteAlarmAcknowledgement;
 import com.monindo.protocol.bacnet.server.RemoteFileWrite;
 import com.monindo.protocol.bacnet.server.RemoteObjectManagement;
 import com.monindo.protocol.bacnet.server.RemoteDeviceControl;
+import com.monindo.protocol.bacnet.server.TimeMaster;
 import com.monindo.protocol.bacnet.server.TimeSynchronization;
 import com.monindo.protocol.bacnet.server.RemoteWrite;
+import com.monindo.protocol.bacnet.server.ScheduledWrite;
 import com.monindo.protocol.bacnet.server.ServerLimits;
 import com.monindo.protocol.bacnet.server.StateStore;
 import com.monindo.protocol.bacnet.server.WriteHandler;
@@ -23,6 +25,7 @@ import com.monindo.protocol.bacnet.node.BACnetNode;
 import com.monindo.protocol.bacnet.node.internal.DeviceIdentity;
 import com.monindo.protocol.bacnet.node.internal.NodeSettings;
 import com.monindo.protocol.bacnet.server.LocalObject;
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import java.net.InetAddress;
@@ -44,7 +47,9 @@ public record ServerConfig(DeviceIdentity identity, NodeSettings.Network network
                            BacnetSc sc, Predicate<InetSocketAddress> peerFilter, BACnetServer.IAmReply iAmReply,
                            boolean announceOnStart, ServerLimits limits, BACnetNode node,
                            List<LocalObject.Property> deviceProperties, ServiceHandlers handlers,
-                           Optional<StateStore> stateStore, boolean reexecuteSegmentedReads) {
+                           Optional<StateStore> stateStore, boolean reexecuteSegmentedReads,
+                           boolean allowBroadcastRecipients, boolean allowRemoteScheduleTargets,
+                           boolean allowRemoteLogMembers, Clock clock, Optional<TimeMaster> timeMaster) {
 
     public ServerConfig {
         deviceProperties = List.copyOf(deviceProperties);
@@ -59,7 +64,8 @@ public record ServerConfig(DeviceIdentity identity, NodeSettings.Network network
                          Consumer<RemoteObjectManagement> objectManagementListener, FileWritePolicy fileWritePolicy,
                          Consumer<RemoteFileWrite> fileWriteListener,
                          AlarmAcknowledgementPolicy alarmAcknowledgementPolicy,
-                         Consumer<RemoteAlarmAcknowledgement> alarmAcknowledgementListener) {
+                         Consumer<RemoteAlarmAcknowledgement> alarmAcknowledgementListener,
+                         Consumer<ScheduledWrite> scheduledWriteListener) {
     }
 
     /**

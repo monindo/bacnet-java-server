@@ -15,9 +15,11 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Reassembles segmented confirmed requests (clause 5.4). Segment 0 is acknowledged at once, then each full window and
- * the last segment; a segment out of order gets a negative Segment-ACK. Transactions are bounded in total, per peer
- * and in segments, and end when the next segment does not come in time. The buffers are overwritten when a
- * transaction ends: a request may carry a password. Thread-safe.
+ * the last segment; a segment out of order gets a negative Segment-ACK. A segment that the transaction already has
+ * from the current window is a duplicate: it is discarded without an answer, and only as many duplicates as the
+ * window size bring one negative Segment-ACK. Transactions are bounded in total, per peer and in segments, and end
+ * when the next segment does not come within four segment timeouts: only a segment in order restarts that wait. The
+ * buffers are overwritten when a transaction ends: a request may carry a password. Thread-safe.
  */
 final class SegmentReceiver {
 
@@ -38,6 +40,8 @@ final class SegmentReceiver {
         int segments;
         int expected;
         int sinceAck;
+        /** The duplicates discarded without an answer since the last Segment-ACK. */
+        int duplicates;
         ScheduledFuture<?> timer;
         /** Names the current timer: one that already waits for the lock when it is replaced does nothing. */
         long timerGeneration;
@@ -65,17 +69,21 @@ final class SegmentReceiver {
     private final int maxPerPeer;
     private final int maxSegments;
     private final int maxWindow;
-    private final Duration timeout;
+    /** The wait for the next segment: four segment timeouts (clause 5.4.1). */
+    private final Duration wait;
     private final ScheduledExecutorService scheduler;
     private final Output output;
 
-    SegmentReceiver(int maxTotal, int maxPerPeer, int maxSegments, int maxWindow, Duration timeout,
+    /** A receiver of segments waits this number of segment timeouts for the next segment. */
+    static final int SEGMENT_WAIT_FACTOR = 4;
+
+    SegmentReceiver(int maxTotal, int maxPerPeer, int maxSegments, int maxWindow, Duration segmentTimeout,
                     ScheduledExecutorService scheduler, Output output) {
         this.maxTotal = maxTotal;
         this.maxPerPeer = maxPerPeer;
         this.maxSegments = maxSegments;
         this.maxWindow = maxWindow;
-        this.timeout = timeout;
+        this.wait = segmentTimeout.multipliedBy(SEGMENT_WAIT_FACTOR);
         this.scheduler = scheduler;
         this.output = output;
     }
@@ -103,8 +111,20 @@ final class SegmentReceiver {
                 return null;
             }
             if (c.sequenceNumber() != tx.expected) {
-                // A duplicate or a gap: name the last segment received in order; the timer is not restarted.
-                acknowledge(key, true, tx.expected - 1 & 0xFF, tx.window);
+                // Not the next segment: discarded, and the timer is not restarted.
+                int last = tx.expected - 1 & 0xFF;
+                int first = last - tx.sinceAck + 1 & 0xFF; // the first segment received since the last Segment-ACK
+                boolean duplicate = (c.sequenceNumber() - first & 0xFF) < tx.sinceAck;
+                if (duplicate && tx.duplicates < tx.window) {
+                    // The requester sent again a segment of this window: no answer, or it sends each next one twice.
+                    tx.duplicates++;
+                    return null;
+                }
+                // A gap, a segment of an earlier window, or too many duplicates: name the last segment received in
+                // order. The requester starts a new window after that segment.
+                acknowledge(key, true, last, tx.window);
+                tx.sinceAck = 0;
+                tx.duplicates = 0;
                 return null;
             }
             if (++tx.segments > maxSegments || c.parameters().length > DeviceObject.MAX_APDU) {
@@ -119,6 +139,7 @@ final class SegmentReceiver {
             if (tx.segments == 1 || last || tx.sinceAck >= tx.window) {
                 acknowledge(key, false, c.sequenceNumber(), tx.window);
                 tx.sinceAck = 0;
+                tx.duplicates = 0;
             }
             if (last) {
                 Apdu.ConfirmedRequest whole = new Apdu.ConfirmedRequest(false, false, c.segmentedResponseAccepted(),
@@ -171,7 +192,7 @@ final class SegmentReceiver {
         }
         long mine = ++tx.timerGeneration;
         try {
-            tx.timer = scheduler.schedule(() -> expire(key, tx, mine), timeout.toMillis(), TimeUnit.MILLISECONDS);
+            tx.timer = scheduler.schedule(() -> expire(key, tx, mine), wait.toMillis(), TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException e) {
             end(key, tx); // shutting down
         }

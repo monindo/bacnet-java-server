@@ -24,31 +24,34 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * What an {@link ObjectDatabase} with a state store remembers about its stored state: the fields changed after
  * configuration, the network-created objects, the tombstones and the local changes not written yet. It also loads the
  * stored states at start. Every member is accessed under the database lock.
  *
- * <p>Never stored: passwords, peer addresses, inputs, Reliability, Overridden, event state, acknowledgements, trend
- * records and the Network Port with its files.
+ * <p>Never stored: passwords, the addresses of peers other than the recipients of notifications, inputs,
+ * Reliability, Overridden and the Network Port with its files.
  */
 final class DatabaseState {
 
     /**
-     * One stored field: a property, or the slot 1..16 of Priority_Array ({@code slot} 0 otherwise). {@link #CONTENT} and
-     * {@link #OBJECT} stand for a File's content and for the object's existence.
+     * One stored field: a property, or the slot 1..16 of Priority_Array ({@code slot} 0 otherwise). {@link #CONTENT},
+     * {@link #EVENTS}, {@link #RECORDS} and {@link #OBJECT} stand for a File's content, for the event state with its
+     * time stamps and acknowledgements, for the records of a log, and for the object's existence.
      */
     record Field(PropertyIdentifier property, int slot) {
     }
 
     static final Field CONTENT = new Field(PropertyIdentifier.FILE_SIZE, 0);
     static final Field ARCHIVE = new Field(PropertyIdentifier.ARCHIVE, 0);
+    static final Field EVENTS = new Field(PropertyIdentifier.EVENT_STATE, 0);
+    static final Field RECORDS = new Field(PropertyIdentifier.LOG_BUFFER, 0);
     static final Field OBJECT = new Field(PropertyIdentifier.OBJECT_IDENTIFIER, 0);
 
-    private static final Set<PropertyIdentifier> LOG_CONFIGURATION = Set.of(PropertyIdentifier.ENABLE,
-            PropertyIdentifier.STOP_WHEN_FULL, PropertyIdentifier.BUFFER_SIZE, PropertyIdentifier.LOG_INTERVAL,
-            PropertyIdentifier.START_TIME, PropertyIdentifier.STOP_TIME);
+    /** How long the records of the Trend Logs wait: each store call writes all the stored records of a log again. */
+    static final long TREND_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
 
     private final ObjectDatabase db;
     /** The changed fields of each object that has some. */
@@ -61,6 +64,10 @@ final class DatabaseState {
     private final Set<ObjectIdentifier> stored = new HashSet<>();
     /** Objects whose live state is not in the store. */
     private final Set<ObjectIdentifier> dirty = new LinkedHashSet<>();
+    /** The Trend Logs with records that are not stored yet: they wait for {@link #TREND_INTERVAL_NANOS}. */
+    private final Set<ObjectIdentifier> trends = new LinkedHashSet<>();
+    /** When the first of {@link #trends} came, on the monotonic clock. */
+    private long trendsSince;
     /** The request being committed, if any. */
     StateTransaction pending;
 
@@ -82,6 +89,9 @@ final class DatabaseState {
         if (o.added().contains(p)) {
             return field.slot() == 0 && o.added().isWritable(p);
         }
+        if (field.equals(EVENTS)) {
+            return o.events() != null;
+        }
         return switch (o) {
             case PointObject point -> p.equals(PropertyIdentifier.PRIORITY_ARRAY)
                     ? field.slot() > 0 && point.isCommandable()
@@ -89,7 +99,16 @@ final class DatabaseState {
                     ? point.spec.access() == LocalObject.Access.WRITABLE
                     : p.equals(PropertyIdentifier.OUT_OF_SERVICE) || point.isEventWritable(p);
             case FileObject f -> field.equals(ARCHIVE) || field.equals(CONTENT) && !f.spec.readOnly();
-            case TrendLogObject t -> LOG_CONFIGURATION.contains(p);
+            case TrendLogObject t -> t.isConfiguration(p) || field.equals(RECORDS);
+            case EventEnrollmentObject e -> e.isWritable(p);
+            case NotificationClassObject c -> NotificationClassObject.isWritable(p);
+            case EventLogObject l -> EventLogObject.isConfiguration(p) || field.equals(RECORDS);
+            case AlertEnrollmentObject a -> p.equals(PropertyIdentifier.PRESENT_VALUE)
+                    || EventStateMachine.isWritable(p);
+            case NotificationForwarderObject f -> NotificationForwarderObject.isWritable(p);
+            case ScheduleObject s -> ScheduleObject.isWritable(p) && s.properties().contains(p);
+            case CalendarObject c -> CalendarObject.isWritable(p);
+            case DeviceObject d -> d.isWritable(p);
             default -> false;
         };
     }
@@ -106,6 +125,49 @@ final class DatabaseState {
                 dirty.add(o.identifier());
             }
         }
+    }
+
+    /** Records a change of the event state of a served object, to be stored later. */
+    void eventsChanged(ServedObject o) {
+        if (o.events() != null && o.events().takeChanged()) {
+            changed.computeIfAbsent(o.identifier(), k -> new LinkedHashSet<>()).add(EVENTS);
+            dirty.add(o.identifier());
+        }
+        if (o instanceof EventEnrollmentObject e && e.takeParametersChanged()) {
+            localChange(o, new Field(PropertyIdentifier.EVENT_PARAMETERS, 0));
+        }
+    }
+
+    /** Has the new records of an Event Log stored later. */
+    void recordsChanged(EventLogObject log) {
+        if (log.takeRecordsChanged()) {
+            changed.computeIfAbsent(log.identifier(), k -> new LinkedHashSet<>()).add(RECORDS);
+            dirty.add(log.identifier());
+        }
+    }
+
+    /** Has the new records of a Trend Log stored later, with those of the other ones. */
+    void recordsChanged(TrendLogObject log) {
+        if (log.takeRecordsChanged()) {
+            if (trends.isEmpty()) {
+                trendsSince = db.nanoTime();
+            }
+            trends.add(log.identifier());
+        }
+    }
+
+    /** Has the records of the Trend Logs written with the next batch: once their time is over, or {@code now}. */
+    void trendsDue(boolean now) {
+        if (trends.isEmpty() || !now && db.nanoTime() - trendsSince < TREND_INTERVAL_NANOS) {
+            return;
+        }
+        for (ObjectIdentifier id : trends) {
+            if (db.objects.get(id) instanceof TrendLogObject) {
+                changed.computeIfAbsent(id, k -> new LinkedHashSet<>()).add(RECORDS);
+                dirty.add(id);
+            }
+        }
+        trends.clear();
     }
 
     /** An object added with the local API: it is configured, whatever the network deleted before. */
@@ -145,7 +207,8 @@ final class DatabaseState {
             byte[] state = null;
             ServedObject o = db.objects.get(id);
             if (id.equals(db.device.identifier())) {
-                state = encodeDevice(db.device.databaseRevision(), fingerprint(null, null));
+                state = encodeDevice(db.device.databaseRevision(), fingerprint(null, null), db.device,
+                        changed.getOrDefault(id, Set.of()));
             } else if (o != null) {
                 Set<Field> fields = changed.getOrDefault(id, Set.of());
                 Boolean replaces = created.get(id);
@@ -203,6 +266,12 @@ final class DatabaseState {
             spec.description().ifPresent(d -> creation.add(BACnetValue.CharacterString.of(d)));
             body.add(new BACnetValue.Constructed(StateCodec.CREATION_TAG, creation));
         }
+        body.addAll(encodeFields(o, fields));
+        return StateCodec.encode(replaces != null ? StateCodec.CREATED : StateCodec.FIELDS, body);
+    }
+
+    private List<BACnetValue> encodeFields(ServedObject o, Set<Field> fields) {
+        List<BACnetValue> body = new ArrayList<>();
         for (Field field : fields) {
             List<BACnetValue> values = new ArrayList<>(List.of(
                     new BACnetValue.Enumerated(field.property().value()), new BACnetValue.Unsigned(field.slot())));
@@ -210,23 +279,40 @@ final class DatabaseState {
                 values.add(new BACnetValue.OctetString(f.content()));
                 BACnetValue modified = f.read(PropertyIdentifier.MODIFICATION_DATE);
                 values.addAll(((BACnetValue.ValueList) modified).values());
+            } else if (field.equals(EVENTS)) {
+                values.addAll(o.events().stored());
+            } else if (field.equals(RECORDS) && o instanceof EventLogObject log) {
+                values.addAll(log.storedRecords());
+            } else if (field.equals(RECORDS) && o instanceof TrendLogObject log) {
+                values.addAll(log.storedRecords());
             } else if (field.slot() > 0) {
                 values.add(((PointObject) o).slot(field.slot()));
             } else {
+                if (o instanceof NotificationForwarderObject
+                        && field.property().equals(PropertyIdentifier.SUBSCRIBED_RECIPIENTS)) {
+                    values.add(new BACnetValue.Unsigned(epochSecond())); // when the times remaining were read
+                }
                 values.add(o.read(field.property()));
             }
             body.add(new BACnetValue.Constructed(StateCodec.FIELD_TAG, values));
         }
-        return StateCodec.encode(replaces != null ? StateCodec.CREATED : StateCodec.FIELDS, body);
+        return body;
+    }
+
+    private long epochSecond() {
+        return Math.max(0, db.clock.get().atZone(db.zone()).toEpochSecond());
     }
 
     static byte[] encodeTombstone() {
         return StateCodec.encode(StateCodec.TOMBSTONE, List.of());
     }
 
-    static byte[] encodeDevice(long revision, byte[] fingerprint) {
-        return StateCodec.encode(StateCodec.DEVICE,
-                List.of(new BACnetValue.Unsigned(revision), new BACnetValue.OctetString(fingerprint)));
+    /** The Device object: its revision, the objects it goes with, and the changed fields of {@code device}. */
+    byte[] encodeDevice(long revision, byte[] fingerprint, ServedObject device, Set<Field> fields) {
+        List<BACnetValue> body = new ArrayList<>(List.of(new BACnetValue.Unsigned(revision),
+                new BACnetValue.OctetString(fingerprint)));
+        body.addAll(encodeFields(device, fields));
+        return StateCodec.encode(StateCodec.DEVICE, body);
     }
 
     /**
@@ -308,6 +394,11 @@ final class DatabaseState {
         if (!restoreDevice(deviceEntry)) {
             skipped++;
         }
+        for (ServedObject o : db.objects.values()) {
+            if (o instanceof TrendLogObject log) {
+                recordsChanged(log); // those that the application gave before the start
+            }
+        }
         return skipped;
     }
 
@@ -327,6 +418,9 @@ final class DatabaseState {
             }
             ServedObject copy = live.copy();
             Set<Field> fields = apply(copy, e.body());
+            if (copy.events() != null && !fields.contains(EVENTS)) {
+                copy.events().inherit(live.events()); // found before the start: the recipients are not told yet
+            }
             db.objects.put(id, copy);
             changed.put(id, fields);
             return true;
@@ -403,14 +497,23 @@ final class DatabaseState {
                 throw StateCodec.invalid("unexpected field");
             }
             Field field = new Field(PropertyIdentifier.of(property), (int) slot);
+            if (field.equals(EVENTS) && o.events() == null) {
+                continue; // the application took the event reporting away: the other fields still count
+            }
             if (!persisted(o, field) || slot != 0 && !field.property().equals(PropertyIdentifier.PRIORITY_ARRAY)) {
                 throw StateCodec.invalid("a field that is not stored");
             }
             fields.add(new Restored(field, v.subList(2, v.size())));
         }
+        if (o.events() != null) {
+            o.events().loading(true); // a stored value is not a new one
+        }
         // A limit may only be valid once the other one is in place: what is refused is tried once more at the end.
         List<Restored> refused = new ArrayList<>();
         for (Restored r : fields) {
+            if (r.field().equals(EVENTS) || r.field().equals(RECORDS)) {
+                continue;
+            }
             try {
                 apply(o, r);
             } catch (PropertyException e) {
@@ -419,6 +522,18 @@ final class DatabaseState {
         }
         for (Restored r : refused) {
             apply(o, r);
+        }
+        for (Restored r : fields) {
+            if (r.field().equals(EVENTS)) { // last: no other field changes it
+                o.events().restore(r.values(), db.waitsForValue(o));
+            } else if (r.field().equals(RECORDS) && o instanceof EventLogObject log) { // after Buffer_Size and Enable
+                log.restoreRecords(r.values(), db.clock.get());
+            } else if (r.field().equals(RECORDS) && o instanceof TrendLogObject log) {
+                log.restoreRecords(r.values(), db.clock.get());
+            }
+        }
+        if (o.events() != null) {
+            o.events().loading(false);
         }
         Set<Field> applied = new LinkedHashSet<>();
         fields.forEach(r -> applied.add(r.field()));
@@ -442,9 +557,41 @@ final class DatabaseState {
             db.apply(o, PropertyReference.of(PropertyIdentifier.PRESENT_VALUE), r.value(), r.field().slot(), now);
         } else if (o instanceof TrendLogObject t && !t.added().contains(p)) {
             t.restore(p, r.value());
+        } else if (o instanceof EventLogObject l && !l.added().contains(p)) {
+            l.restore(p, r.value());
+        } else if (o instanceof ScheduleObject s && !s.added().contains(p)) {
+            s.restore(p, r.value(), now);
+        } else if (o instanceof AlertEnrollmentObject a && p.equals(PropertyIdentifier.PRESENT_VALUE)) {
+            a.restore(r.value());
+        } else if (o instanceof NotificationForwarderObject f && p.equals(PropertyIdentifier.SUBSCRIBED_RECIPIENTS)) {
+            long read = StateCodec.element(r.values(), 0, BACnetValue.Unsigned.class).value();
+            f.write(ref, new BACnetValue.ValueList(r.values().subList(1, r.values().size())));
+            f.subscribers().elapsed(Math.max(0, epochSecond() - read));
         } else {
             db.apply(o, ref, r.value(), -1, now);
         }
+    }
+
+    /** The stored fields of the Device object. One that is refused is left out, and the others still count. */
+    private boolean restoreFields(List<BACnetValue> fields) {
+        DeviceObject copy = (DeviceObject) db.device.copy();
+        Set<Field> applied = new LinkedHashSet<>();
+        boolean all = true;
+        for (BACnetValue field : fields) {
+            try {
+                applied.addAll(apply(copy, List.of(field)));
+            } catch (DecodeException | PropertyException | RuntimeException e) {
+                all = false;
+            }
+        }
+        db.device.restore(copy);
+        if (!applied.isEmpty()) {
+            changed.put(db.device.identifier(), applied);
+        }
+        if (!all) {
+            dirty.add(db.device.identifier()); // written again without what was left out
+        }
+        return all;
     }
 
     /** The stored Database_Revision, one more when the objects are not the ones it was stored with. */
@@ -459,7 +606,7 @@ final class DatabaseState {
                 if (!same) {
                     dirty.add(device);
                 }
-                return true;
+                return restoreFields(e.body().subList(2, e.body().size()));
             } catch (DecodeException ex) {
                 dirty.add(device);
                 return false;

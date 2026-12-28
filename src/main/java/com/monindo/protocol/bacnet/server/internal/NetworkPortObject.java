@@ -70,7 +70,7 @@ final class NetworkPortObject implements ServedObject {
     private final ObjectIdentifier identifier;
     private final ObjectIdentifier[] files;
     private final Supplier<LocalDateTime> clock;
-    private final ZoneId zone = ZoneId.systemDefault();
+    private final ZoneId zone;
     private final boolean hasStore;
     private final boolean hasFailover;
     private final List<PropertyIdentifier> properties;
@@ -88,6 +88,7 @@ final class NetworkPortObject implements ServedObject {
         this.port = port;
         this.files = files.clone();
         this.clock = clock;
+        this.zone = config.clock().getZone();
         this.identifier = ObjectIdentifier.of(ObjectType.NETWORK_PORT, port.instance());
         SecureConnect sc = config.sc().secureConnect();
         this.hasStore = port.store().isPresent();

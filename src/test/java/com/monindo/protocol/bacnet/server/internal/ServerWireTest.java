@@ -655,6 +655,45 @@ class ServerWireTest {
     }
 
     @Test
+    @Requirement({"REQ-SEG-002", "REQ-SEG-011", "SEC-SRV-004"})
+    void aSegmentAckThatAcknowledgesNothingNewSendsNothing() throws Exception {
+        start(b -> b.segmentTimeout(Duration.ofSeconds(1))
+                .limits(ServerLimits.builder().proposedWindowSize(3).build()));
+        addMany(400);
+        sendConfirmed(12, ServiceChoice.READ_PROPERTY, readProperty(DEVICE_OID, PropertyIdentifier.OBJECT_LIST),
+                true, 0, 3);
+        assertThat(((Apdu.ComplexAck) probe.next()).sequenceNumber()).isZero();
+        BACnetAddress to = BACnetAddress.ip(target());
+        byte[] positive = Frames.unicast(to, false, new Apdu.SegmentAck(false, false, 12, 0, 3));
+        byte[] negative = Frames.unicast(to, false, new Apdu.SegmentAck(true, false, 12, 0, 3));
+        probe.send(positive, target());
+        assertThat(((Apdu.ComplexAck) probe.next()).sequenceNumber()).isEqualTo(1);
+        assertThat(((Apdu.ComplexAck) probe.next()).sequenceNumber()).isEqualTo(2);
+        assertThat(((Apdu.ComplexAck) probe.next()).sequenceNumber()).isEqualTo(3);
+        // The same Segment-ACK again, then negative ones that name segment 0: a requester sends one for each segment
+        // that arrives out of order. They acknowledge nothing new: nothing is sent, and no retry is given or used.
+        for (int i = 0; i < 3; i++) {
+            probe.send(positive, target());
+        }
+        for (int i = 0; i < 5; i++) {
+            probe.send(negative, target());
+        }
+        probe.assertSilent(Duration.ofMillis(300));
+        // The segment timer sends the window again, which is the one retry (retries = 1), then ends the answer.
+        List<Apdu> rest = new ArrayList<>();
+        Received r;
+        while ((r = probe.receive(Duration.ofSeconds(3))) != null) {
+            rest.add(r.apdu());
+            if (r.apdu() instanceof Apdu.Abort) {
+                break;
+            }
+        }
+        assertThat(rest).last().isEqualTo(new Apdu.Abort(true, 12, (int) AbortReason.TSM_TIMEOUT.value()));
+        assertThat(rest).filteredOn(Apdu.ComplexAck.class::isInstance)
+                .extracting(a -> ((Apdu.ComplexAck) a).sequenceNumber()).containsExactly(1, 2, 3);
+    }
+
+    @Test
     @Requirement("SEC-SRV-004")
     void segmentedResponsesAreBounded() throws Exception {
         start(b -> b.limits(ServerLimits.builder().maxSegmentedResponses(1).build()));
@@ -726,6 +765,72 @@ class ServerWireTest {
         sendSegment(60, 3, false, 2, parts.get(3));
         assertThat(probe.next()).isEqualTo(ack(false, 60, 3, 2));
         assertThat(probe.next()).isEqualTo(new Apdu.SimpleAck(60, ServiceChoice.WRITE_PROPERTY_MULTIPLE));
+        assertThat(server.presentValue(AO1)).isEqualTo(new BACnetValue.Real(42f));
+    }
+
+    /** A confirmed request is for one device: one that arrives in a broadcast gets no answer. */
+    @Test
+    @Requirement("REQ-TSM-005")
+    void aConfirmedRequestInABroadcastGetsNoAnswer() throws Exception {
+        start(b -> { });
+        byte[] parameters = readProperty(DEVICE_OID, PropertyIdentifier.OBJECT_NAME);
+        Apdu.ConfirmedRequest read = new Apdu.ConfirmedRequest(false, false, true, 0, MAX_APDU_1476, 70, 0, 0,
+                ServiceChoice.READ_PROPERTY, parameters);
+        long dropped = server.statistics().datagramsDropped();
+        probe.send(Frames.broadcast(false, read), target());
+        probe.send(Frames.broadcast(true, read), target());
+        probe.assertSilent(Duration.ofMillis(300));
+        assertThat(server.statistics().datagramsDropped()).isEqualTo(dropped + 2);
+        // The same request to the server alone is answered.
+        sendConfirmed(71, ServiceChoice.READ_PROPERTY, parameters);
+        assertThat(probe.next()).isInstanceOfSatisfying(Apdu.ComplexAck.class,
+                a -> assertThat(a.invokeId()).isEqualTo(71));
+    }
+
+    @Test
+    @Requirement("REQ-SEG-010")
+    void duplicateSegmentsOfARequestAreDiscardedWithoutAnAnswer() throws Exception {
+        start(b -> b.writePolicy(WritePolicy.allowAll()));
+        List<byte[]> parts = segmentsOfWrites(40, 12);
+        assertThat(parts).hasSize(12);
+        sendSegment(66, 0, true, 4, parts.get(0));
+        assertThat(probe.next()).isEqualTo(ack(false, 66, 0, 4));
+        // Segment 4, the last one of the window, did not arrive, and the requester sends the window again.
+        // Segments 1, 2 and 3 are duplicates: no answer. Then segment 4 completes the window.
+        for (int i = 1; i <= 3; i++) {
+            sendSegment(66, i, true, 4, parts.get(i));
+        }
+        for (int i = 1; i <= 3; i++) {
+            sendSegment(66, i, true, 4, parts.get(i));
+        }
+        probe.assertSilent(Duration.ofMillis(150));
+        sendSegment(66, 4, true, 4, parts.get(4));
+        assertThat(probe.next()).isEqualTo(ack(false, 66, 4, 4));
+        // A segment of a window that is already acknowledged: a negative ACK says where the request is.
+        sendSegment(66, 1, true, 4, parts.get(1));
+        assertThat(probe.next()).isEqualTo(ack(true, 66, 4, 4));
+        // As many duplicates as the window size get no answer; the next one gets one negative ACK.
+        sendSegment(66, 5, true, 4, parts.get(5));
+        sendSegment(66, 6, true, 4, parts.get(6));
+        for (int i = 0; i < 4; i++) {
+            sendSegment(66, 5 + i % 2, true, 4, parts.get(5 + i % 2));
+        }
+        probe.assertSilent(Duration.ofMillis(150));
+        sendSegment(66, 5, true, 4, parts.get(5));
+        assertThat(probe.next()).isEqualTo(ack(true, 66, 6, 4));
+        // A gap gets a negative ACK at once.
+        sendSegment(66, 8, true, 4, parts.get(8));
+        assertThat(probe.next()).isEqualTo(ack(true, 66, 6, 4));
+        // After a negative ACK the requester starts a new window after segment 6: the next ACK is due at segment 10.
+        for (int i = 7; i <= 9; i++) {
+            sendSegment(66, i, true, 4, parts.get(i));
+        }
+        probe.assertSilent(Duration.ofMillis(150));
+        sendSegment(66, 10, true, 4, parts.get(10));
+        assertThat(probe.next()).isEqualTo(ack(false, 66, 10, 4));
+        sendSegment(66, 11, false, 4, parts.get(11));
+        assertThat(probe.next()).isEqualTo(ack(false, 66, 11, 4));
+        assertThat(probe.next()).isEqualTo(new Apdu.SimpleAck(66, ServiceChoice.WRITE_PROPERTY_MULTIPLE));
         assertThat(server.presentValue(AO1)).isEqualTo(new BACnetValue.Real(42f));
     }
 

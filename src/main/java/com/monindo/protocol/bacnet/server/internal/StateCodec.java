@@ -27,6 +27,9 @@ final class StateCodec {
     static final int CREATION_TAG = 1;
     static final int FIELD_TAG = 2;
 
+    /** Octets that the stored records of one Event Log or Trend Log may have: the oldest records over it are not stored. */
+    static final int LOG_RECORDS = 1 << 18;
+
     /** Octets a stored state may have on top of the largest File content. */
     static final int ENTRY_OVERHEAD = 1 << 20;
 

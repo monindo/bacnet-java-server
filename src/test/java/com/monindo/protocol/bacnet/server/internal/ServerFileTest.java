@@ -26,6 +26,7 @@ import com.monindo.protocol.bacnet.server.FileWritePolicy;
 import com.monindo.protocol.bacnet.server.LocalObject;
 import com.monindo.protocol.bacnet.server.RemoteFileWrite;
 import com.monindo.protocol.bacnet.server.ServerLimits;
+import com.monindo.protocol.bacnet.server.WritePolicy;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -201,6 +202,55 @@ class ServerFileTest {
             assertThat(seen.getLast().startPosition()).isEqualTo(CONTENT.length);
             assertThat(seen.getLast().file()).isEqualTo(FILE1);
         }
+    }
+
+    @Test
+    @Requirement({"REQ-BR-018", "REQ-FILE-004"})
+    void aWriteOfFileSizeMakesTheFileShorter() throws Exception {
+        List<RemoteFileWrite> seen = new CopyOnWriteArrayList<>();
+        try (LoopbackPair p = start(b -> b.writePolicy(WritePolicy.allowAll()).fileWritePolicy(FileWritePolicy.allowAll())
+                .fileWriteListener(seen::add))) {
+            await(size(p, FILE1, new BACnetValue.Unsigned(CONTENT.length)));
+            assertThat(read(p, FILE1, PropertyIdentifier.ARCHIVE)).as("nothing changed")
+                    .isEqualTo(new BACnetValue.Bool(false));
+            await(size(p, FILE1, new BACnetValue.Unsigned(4)));
+            assertThat(p.server.fileContent(FILE1)).isEqualTo("line".getBytes(StandardCharsets.US_ASCII));
+            assertThat(read(p, FILE1, PropertyIdentifier.ARCHIVE)).isEqualTo(new BACnetValue.Bool(true));
+            await(size(p, FILE1, new BACnetValue.Unsigned(0)));
+            assertThat(p.server.fileContent(FILE1)).isEmpty();
+            assertThat(errorOf(size(p, FILE1, new BACnetValue.Unsigned(1)))).as("only a file write makes it longer")
+                    .isEqualTo(new BACnetError(ErrorClass.PROPERTY, ErrorCode.VALUE_OUT_OF_RANGE));
+            assertThat(errorOf(size(p, FILE1, new BACnetValue.Bool(false))))
+                    .isEqualTo(new BACnetError(ErrorClass.PROPERTY, ErrorCode.INVALID_DATA_TYPE));
+            assertThat(errorOf(size(p, FILE2, new BACnetValue.Unsigned(0)))).as("a read-only file")
+                    .isEqualTo(new BACnetError(ErrorClass.PROPERTY, ErrorCode.WRITE_ACCESS_DENIED));
+            for (int i = 0; i < 100 && seen.size() < 3; i++) {
+                Thread.sleep(20);
+            }
+            assertThat(seen).extracting(RemoteFileWrite::startPosition).containsExactly((long) CONTENT.length, 4L, 0L);
+            assertThat(seen).allMatch(w -> w.data().length() == 0 && w.file().equals(FILE1));
+        }
+    }
+
+    @Test
+    @Requirement({"REQ-BR-018", "SEC-SRV-010"})
+    void aShorterFileNeedsBothPolicies() throws Exception {
+        BACnetError denied = new BACnetError(ErrorClass.SECURITY, ErrorCode.WRITE_ACCESS_DENIED);
+        try (LoopbackPair p = start(b -> b.writePolicy(WritePolicy.allowAll()))) {
+            assertThat(errorOf(size(p, FILE1, new BACnetValue.Unsigned(0)))).isEqualTo(denied);
+            assertThat(p.server.fileContent(FILE1)).isEqualTo(CONTENT);
+            assertThat(p.server.statistics().writesDenied()).isEqualTo(1);
+        }
+        try (LoopbackPair p = start(b -> b.fileWritePolicy(FileWritePolicy.allowAll()))) {
+            assertThat(errorOf(size(p, FILE1, new BACnetValue.Unsigned(0)))).isEqualTo(denied);
+            assertThat(p.server.fileContent(FILE1)).isEqualTo(CONTENT);
+        }
+    }
+
+    private static java.util.concurrent.CompletionStage<Void> size(LoopbackPair p, ObjectIdentifier file,
+            BACnetValue value) {
+        return p.client.writeProperty(ServerLoopbackTest.DEVICE, file, PropertyReference.of(PropertyIdentifier.FILE_SIZE),
+                value);
     }
 
     @Test

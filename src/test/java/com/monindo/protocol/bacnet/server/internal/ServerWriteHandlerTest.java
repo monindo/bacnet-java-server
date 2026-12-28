@@ -203,7 +203,7 @@ class ServerWriteHandlerTest {
             assertThat(errorOf(p.client.writeProperty(DEVICE, AO1, PropertyReference.of(PropertyIdentifier.UNITS),
                     new BACnetValue.Enumerated(62)))).isEqualTo(new BACnetError(ErrorClass.PROPERTY,
                     ErrorCode.WRITE_ACCESS_DENIED));
-            // The Device object has no private copy: its writes are applied as without a handler.
+            // Nothing in this Device object is writable: the model refuses it before the handler.
             assertThat(errorOf(p.client.writeProperty(DEVICE, DEVICE_OID,
                     PropertyReference.of(PropertyIdentifier.OBJECT_NAME), BACnetValue.CharacterString.of("x"))))
                     .isEqualTo(new BACnetError(ErrorClass.PROPERTY, ErrorCode.WRITE_ACCESS_DENIED));

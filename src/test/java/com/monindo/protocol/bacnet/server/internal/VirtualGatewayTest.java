@@ -5,10 +5,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.BACnetErrorException;
+import com.monindo.protocol.bacnet.BACnetTransportException;
 import com.monindo.protocol.bacnet.BACnetValue;
 import com.monindo.protocol.bacnet.CommunicationState;
 import com.monindo.protocol.bacnet.DeviceIdentifier;
 import com.monindo.protocol.bacnet.ErrorCode;
+import com.monindo.protocol.bacnet.EventTransitions;
+import com.monindo.protocol.bacnet.EventType;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.ObjectType;
 import com.monindo.protocol.bacnet.PropertyIdentifier;
@@ -27,12 +30,16 @@ import com.monindo.protocol.bacnet.server.DeviceControlPolicy;
 import com.monindo.protocol.bacnet.server.LocalObject;
 import com.monindo.protocol.bacnet.server.RemoteWrite;
 import com.monindo.protocol.bacnet.server.WritePolicy;
+import com.monindo.protocol.bacnet.type.Datatypes;
+import com.monindo.protocol.bacnet.type.PortPermission;
+import com.monindo.protocol.bacnet.type.Recipient;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -61,7 +68,7 @@ class VirtualGatewayTest {
     private BACnetServer gateway;
     private final List<BACnetNode> nodes = new ArrayList<>();
     private final List<BACnetServer> servers = new ArrayList<>();
-    private final List<RemoteWrite> writes = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<RemoteWrite> writes = new CopyOnWriteArrayList<>();
     private BACnetNode clientNode;
     private BACnetClient client;
 
@@ -283,7 +290,7 @@ class VirtualGatewayTest {
                 .device(5998, "same MAC").vendor(999, "t").build();
         try {
             BACnetServer s = BACnetServer.builder().node(same).build();
-            assertThatThrownBy(s::start).isInstanceOf(com.monindo.protocol.bacnet.BACnetTransportException.class);
+            assertThatThrownBy(s::start).isInstanceOf(BACnetTransportException.class);
             s.close();
         } finally {
             same.close();
@@ -327,5 +334,45 @@ class VirtualGatewayTest {
             assertThat(n).as("COV notification").isNotNull();
             return n;
         }
+    }
+
+    /** A virtual device has one recipient, the gateway, which passes its alarms on to the network of the client. */
+    @Test
+    void aForwarderOnTheGatewayPassesOnTheAlarmsOfTheVirtualDevices() throws Exception {
+        ObjectIdentifier forwarder = ObjectIdentifier.of(ObjectType.NOTIFICATION_FORWARDER, 1);
+        var received = ServerNotificationTest.listen(client);
+        gateway.addObject(LocalObject.notificationForwarder(1, "Forwarder").recipients(List.of(
+                ServerNotificationTest.to(ServerNotificationTest.address(clientNode.localAddress().orElseThrow()), false,
+                        EventTransitions.ALL))).build());
+        BACnetServer device = servers.getFirst();
+        device.addObject(LocalObject.notificationClass(7, "Alarms").recipients(List.of(ServerNotificationTest.to(
+                new Recipient.OfDevice(GATEWAY.objectIdentifier()), true,
+                EventTransitions.ALL))).build());
+        device.addObject(LocalObject.analogValue(40, "Supply temperature").presentValue(50f)
+                .eventReporting(LocalObject.EventReporting.alarm(7,
+                        EventType.OUT_OF_RANGE, 1))
+                .outOfRange(new LocalObject.OutOfRange(80f, 20f, 5f, true, true, 0)).build());
+        ObjectIdentifier point = ObjectIdentifier.of(ObjectType.ANALOG_VALUE, 40);
+
+        device.updatePresentValue(point, new BACnetValue.Real(90f));
+        var alarm = received.poll(8, TimeUnit.SECONDS);
+        assertThat(alarm).isNotNull();
+        assertThat(alarm.initiatingDevice()).isEqualTo(VD1);
+        assertThat(alarm.confirmed()).isFalse();
+
+        // Port 1 is the network of the client, port 2 the virtual network.
+        BACnetValue ports = client.readProperty(GATEWAY, forwarder,
+                PropertyIdentifier.PORT_FILTER).toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        assertThat(Datatypes.listOf(
+                PortPermission.TYPE).decode(ports)).containsExactly(
+                new PortPermission(1, true),
+                new PortPermission(2, true));
+        ((DefaultBACnetServer) gateway).database().write(forwarder, PropertyReference.of(
+                PropertyIdentifier.PORT_FILTER, 2),
+                PortPermission.TYPE.encode(
+                        new PortPermission(2, false)), -1);
+        device.updatePresentValue(point, new BACnetValue.Real(50f));
+        assertThat(received.poll(1, TimeUnit.SECONDS)).as("the port is closed").isNull();
     }
 }

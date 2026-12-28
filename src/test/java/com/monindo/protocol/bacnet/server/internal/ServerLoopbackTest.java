@@ -215,10 +215,11 @@ class ServerLoopbackTest {
         BACnetValue.BitString types = (BACnetValue.BitString) read(DEVICE_OID,
                 PropertyIdentifier.PROTOCOL_OBJECT_TYPES_SUPPORTED);
         for (ObjectType t : List.of(ObjectType.DEVICE, ObjectType.ANALOG_INPUT, ObjectType.MULTI_STATE_VALUE,
-                ObjectType.FILE, ObjectType.TREND_LOG)) {
+                ObjectType.FILE, ObjectType.TREND_LOG, ObjectType.NOTIFICATION_CLASS, ObjectType.SCHEDULE,
+                ObjectType.CALENDAR)) {
             assertThat(types.get((int) t.value())).as(t.name()).isTrue();
         }
-        assertThat(types.get((int) ObjectType.NOTIFICATION_CLASS.value())).isFalse();
+        assertThat(types.get((int) ObjectType.LOOP.value())).isFalse();
 
         BACnetValue.ValueList objects = (BACnetValue.ValueList) read(DEVICE_OID, PropertyIdentifier.OBJECT_LIST);
         assertThat(objects.values()).hasSize(7).first().isEqualTo(new BACnetValue.ObjectId(DEVICE_OID));
@@ -383,7 +384,7 @@ class ServerLoopbackTest {
         assertThat(writes).singleElement().satisfies(w -> {
             assertThat(w.object()).isEqualTo(AV1);
             assertThat(w.value()).isEqualTo(new BACnetValue.Real(22.5f));
-            assertThat(w.priority()).isEqualTo(Priority.LOWEST);
+            assertThat(w.optionalPriority()).as("the request has no priority").isEmpty();
             assertThat(w.peer().socketAddress().getAddress()).isEqualTo(InetAddress.getLoopbackAddress());
         });
     }

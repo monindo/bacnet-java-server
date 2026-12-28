@@ -15,9 +15,9 @@ import java.util.Set;
 /**
  * A File object with stream access, held in memory and bounded by its maximum size. Its model is taken from the
  * standard: Object_Identifier, Object_Name, Object_Type, Property_List, File_Type,
- * File_Size, Modification_Date, Archive, Read_Only, File_Access_Method and an optional Description. Only Archive is
- * writable with WriteProperty (access W): it is TRUE once the content changed since the last archive, and an
- * archiver writes FALSE. Not thread-safe: the {@link ObjectDatabase} lock guards every access.
+ * File_Size, Modification_Date, Archive, Read_Only, File_Access_Method and an optional Description. WriteProperty
+ * changes two of them: Archive (TRUE once the content changed since the last archive; an archiver writes FALSE), and
+ * File_Size, which makes a file that is not read-only shorter. Not thread-safe: the {@link ObjectDatabase} lock guards every access.
  */
 final class FileObject implements ServedObject {
 
@@ -206,9 +206,27 @@ final class FileObject implements ServedObject {
         archive = false;
     }
 
-    /** Whether the network can write {@code p}: Archive only. */
+    /** Whether the network can write {@code p}: Archive, and File_Size unless the file is read-only. */
     boolean isWritable(PropertyIdentifier p) {
-        return p.equals(PropertyIdentifier.ARCHIVE);
+        return p.equals(PropertyIdentifier.ARCHIVE) || p.equals(PropertyIdentifier.FILE_SIZE) && !spec.readOnly();
+    }
+
+    /**
+     * Writes File_Size: the file keeps its first octets, and 0 empties it. A file grows with AtomicWriteFile only.
+     *
+     * @throws PropertyException property / invalid-data-type for a value that is not an Unsigned; property /
+     *                           value-out-of-range above the present size
+     */
+    void writeSize(BACnetValue value, LocalDateTime now) throws PropertyException {
+        long size = ServerValues.unsigned(value);
+        if (size > content.length) {
+            throw PropertyException.valueOutOfRange();
+        }
+        if (size < content.length) {
+            content = Arrays.copyOf(content, (int) size);
+            modified = now;
+            archive = true;
+        }
     }
 
     /**

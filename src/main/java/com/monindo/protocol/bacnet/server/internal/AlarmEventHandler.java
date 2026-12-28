@@ -11,18 +11,30 @@ import com.monindo.protocol.bacnet.apdu.Apdu;
 import com.monindo.protocol.bacnet.apdu.ServiceChoice;
 import com.monindo.protocol.bacnet.codec.DecodeException;
 import com.monindo.protocol.bacnet.diagnostics.DiagnosticEvent.Kind;
+import com.monindo.protocol.bacnet.AbortReason;
+import com.monindo.protocol.bacnet.RejectReason;
+import com.monindo.protocol.bacnet.node.internal.Reach;
+import com.monindo.protocol.bacnet.support.RateLimiter;
 import java.time.Instant;
 import java.util.function.Consumer;
 
 /**
- * GetEventInformation, the alarm and enrollment summaries and AcknowledgeAlarm (request workers).
+ * GetEventInformation, the alarm and enrollment summaries and AcknowledgeAlarm (request workers), and the event
+ * notifications of other devices.
  */
 final class AlarmEventHandler extends ServiceHandler {
 
-    AlarmEventHandler(ServerContext context) {
-        super(context);
-    }
+    private final EventDistributor notifications;
+    /** The number of the virtual network that the node of the server routes to, or 0. */
+    private final int virtualNetwork;
+    private final RateLimiter unconfirmed;
 
+    AlarmEventHandler(ServerContext context, EventDistributor notifications, int virtualNetwork) {
+        super(context);
+        this.notifications = notifications;
+        this.virtualNetwork = virtualNetwork;
+        this.unconfirmed = new RateLimiter(limits.maxRequestsPerSecond());
+    }
 
     /** GetEventInformation. */
     Answer eventInformation(BACnetAddress source, Apdu.ConfirmedRequest c) throws DecodeException {
@@ -47,6 +59,49 @@ final class AlarmEventHandler extends ServiceHandler {
         EnrollmentFilter filter = AlarmEventCodec.decodeGetEnrollmentSummary(c.parameters(), decodeLimits);
         return new Answer(null, AlarmEventCodec.encodeGetEnrollmentSummaryAck(
                 EventAndLogAnswers.enrollmentSummary(database.events().eventObjects(), filter), capacity), null);
+    }
+
+    /** ConfirmedEventNotification: for the Event Log and the Notification Forwarder objects. */
+    Answer eventNotification(BACnetAddress source, Apdu.ConfirmedRequest c) throws DecodeException {
+        if (!database.events().takesRemote()) {
+            diagnostics.emit(Kind.REQUEST_REJECTED, source, "confirmed service "
+                    + ServiceChoice.confirmedName(c.serviceChoice()));
+            return Answer.of(new Apdu.Reject(c.invokeId(), (int) RejectReason.UNRECOGNIZED_SERVICE.value()));
+        }
+        EventMessage message = EventMessage.received(c.parameters(), decodeLimits);
+        if (!message.fits()) {
+            tooLong(source, message);
+            return Answer.of(new Apdu.Abort(true, c.invokeId(), (int) AbortReason.OUT_OF_RESOURCES.value()));
+        }
+        notifications.received(message, reception(source, Reach.UNICAST));
+        return Answer.of(new Apdu.SimpleAck(c.invokeId(), c.serviceChoice()));
+    }
+
+    /** UnconfirmedEventNotification, on the receive thread: at a bounded rate. */
+    void onEventNotification(BACnetAddress source, byte[] parameters, Reach reach) throws DecodeException {
+        if (!database.events().takesRemote()) {
+            return;
+        }
+        if (!unconfirmed.tryAcquire()) {
+            stats.datagramsDropped.increment();
+            diagnostics.emit(Kind.RATE_LIMITED, source, "event notification rate limit");
+            return;
+        }
+        EventMessage message = EventMessage.received(parameters, decodeLimits);
+        if (message.fits()) {
+            notifications.received(message, reception(source, reach));
+        } else {
+            tooLong(source, message);
+        }
+    }
+
+    private void tooLong(BACnetAddress source, EventMessage message) {
+        diagnostics.emit(Kind.NOTIFICATION_UNDELIVERED, source, "event of " + message.eventObject() + " in "
+                + message.initiatingDevice() + " not logged or forwarded: longer than one APDU");
+    }
+
+    private Reception reception(BACnetAddress source, Reach reach) {
+        return new Reception(reach, source.isRemote() && source.network() == virtualNetwork ? virtualNetwork : 0);
     }
 
     /** AcknowledgeAlarm. */

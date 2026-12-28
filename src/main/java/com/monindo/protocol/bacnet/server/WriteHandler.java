@@ -15,7 +15,7 @@ import java.util.concurrent.CompletionStage;
  * The server asks the handler for each WriteProperty, and for each element of a WritePropertyMultiple, after the
  * {@link WritePolicy} permitted it and after the property model accepted its datatype and range on a private copy of
  * the object. The handler never sees a write that the server would refuse. The server does not ask it for a write
- * to the Device object or to a Network Port object; those writes are applied as without a handler.
+ * to a Network Port object; those writes are applied as without a handler.
  *
  * <p>The outcome of the stage decides the answer:
  *

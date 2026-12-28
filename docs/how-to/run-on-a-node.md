@@ -24,6 +24,9 @@ On a shared node:
 
 - `peerFilter` restricts what reaches the server. It does not drop the answers to the requests of the client.
 - DeviceCommunicationControl also stops the requests of the client.
+- Event notifications go to the client. When the server has an Event Log or a Notification Forwarder that
+  [takes the events of other devices](collect-events-from-other-devices.md), the client and the server both get them, and
+  the server answers the confirmed ones.
 
 ## On BACnet/SC
 

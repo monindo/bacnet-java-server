@@ -82,7 +82,7 @@ class ServerOutOfRangeTest {
         set(o, 120f);
         o.evaluate(T0);
         assertThat(o.ackedTransitions().toOffnormal()).isFalse();
-        assertThat(o.eventTimeStamps().get(PointObject.TO_OFFNORMAL)).isEqualTo(ServerValues.stamp(T0));
+        assertThat(o.eventTimeStamps().get(EventStateMachine.TO_OFFNORMAL)).isEqualTo(ServerValues.stamp(T0));
     }
 
     @Test
@@ -95,7 +95,7 @@ class ServerOutOfRangeTest {
         assertThat(o.eventState()).isEqualTo(EventState.NORMAL);
         assertThat(o.evaluate(T0.plusSeconds(30))).isTrue();
         assertThat(o.eventState()).isEqualTo(EventState.HIGH_LIMIT);
-        assertThat(o.eventTimeStamps().get(PointObject.TO_OFFNORMAL))
+        assertThat(o.eventTimeStamps().get(EventStateMachine.TO_OFFNORMAL))
                 .as("stamped when the delay elapsed").isEqualTo(ServerValues.stamp(T0.plusSeconds(30)));
 
         PointObject cancelled = point(range(30));

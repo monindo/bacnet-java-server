@@ -53,8 +53,9 @@ import java.util.Set;
  *     proprietary object does not</td></tr>
  * <tr><th scope="row">hi-limit, low-limit, notification-class</th><td>with
  *     {@link EdeImportOptions#withEventPriority(int)}, an analog row with the three columns gets the out-of-range
- *     algorithm (deadband 0, both limits on, no time delay) and alarm reporting; without it, they are not
- *     kept</td></tr>
+ *     algorithm (deadband 0, both limits on, no time delay) and alarm reporting. The server sends notifications
+ *     only when you add the {@linkplain LocalObject#notificationClass Notification Class object}. Without the
+ *     option, the columns are not kept</td></tr>
  * <tr><th scope="row">state-text-reference</th><td>binary: Inactive_Text and Active_Text; multi-state:
  *     Number_Of_States, the number of texts, and State_Text. A multi-state row without texts is skipped</td></tr>
  * <tr><th scope="row">unit-code</th><td>Units of an analog object</td></tr>

@@ -13,6 +13,7 @@ import com.monindo.protocol.bacnet.type.LifeSafetyOperationRequest;
 import com.monindo.protocol.bacnet.type.AuthResponse;
 import com.monindo.protocol.bacnet.type.AuthRequest;
 import com.monindo.protocol.bacnet.type.AuditNotificationRequest;
+import com.monindo.protocol.bacnet.type.ExtendedNotificationParameter;
 import com.monindo.protocol.bacnet.type.AuditLogQueryRequest;
 import com.monindo.protocol.bacnet.type.AuditLogQueryAck;
 import java.util.ArrayList;
@@ -38,6 +39,7 @@ import com.monindo.protocol.bacnet.node.internal.DeviceIdentity;
 import com.monindo.protocol.bacnet.node.internal.NodeSettings;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
@@ -211,6 +213,16 @@ public interface BACnetServer extends AutoCloseable {
     void sendWhoAmI(String serialNumber);
 
     /**
+     * Sends the time to each recipient of the {@linkplain Builder#timeMaster time master} now, for example after the
+     * application set the clock. The periodic messages do not change. The call does not wait: the search for the address of
+     * a device goes on after it, for 30 s at most. Nothing is sent while the server is not running or communication is not
+     * enabled.
+     *
+     * @throws IllegalStateException if the server was built without {@link Builder#timeMaster}
+     */
+    void sendTimeSynchronization();
+
+    /**
      * Broadcasts one You-Are, which assigns a device identifier or a MAC address to the device with this vendor,
      * model and serial number. It answers a Who-Am-I that {@link Builder#whoAmIListener} reported. Nothing is sent
      * while the server is not running or communication is not enabled.
@@ -248,7 +260,9 @@ public interface BACnetServer extends AutoCloseable {
     List<ObjectIdentifier> objects();
 
     /**
-     * The current Present_Value of an object.
+     * The current Present_Value of an object. A {@linkplain LocalObject#schedule Schedule object} calculates it, also
+     * before {@link #start()}; for a {@linkplain LocalObject#calendar Calendar object} it is a
+     * {@link BACnetValue.Bool}.
      *
      * @param object the object
      * @return the Present_Value
@@ -267,12 +281,15 @@ public interface BACnetServer extends AutoCloseable {
 
     /**
      * Sets the value an input measures, or the Present_Value of a non-commandable value object. While an input is out
-     * of service, the measured value is kept and Present_Value stays as the network set it.
+     * of service, the measured value is kept and Present_Value stays as the network set it. A
+     * {@linkplain LocalObject#schedule Schedule object} takes a value only while it is out of service, and writes it to
+     * its members.
      *
      * @param object the object
      * @param value  the new value
      * @throws IllegalArgumentException if the object is unknown or the value has the wrong datatype or range
-     * @throws IllegalStateException    for a commandable object (use {@link #command})
+     * @throws IllegalStateException    for a commandable object (use {@link #command}), and for a Schedule object that
+     *                                  is in service
      */
     void updatePresentValue(ObjectIdentifier object, BACnetValue value);
 
@@ -289,7 +306,10 @@ public interface BACnetServer extends AutoCloseable {
     void command(ObjectIdentifier object, BACnetValue value, Priority priority);
 
     /**
-     * Sets Out_Of_Service. Clearing it on an input restores the measured value.
+     * Sets Out_Of_Service. Clearing it on an input restores the measured value. A
+     * {@linkplain LocalObject#notificationForwarder Notification Forwarder} that is out of service forwards nothing. A
+     * {@linkplain LocalObject#schedule Schedule object} that is out of service keeps its Present_Value until somebody
+     * writes one, and calculates it again when it is back in service.
      *
      * @param object the object
      * @param outOfService the new Out_Of_Service
@@ -299,13 +319,27 @@ public interface BACnetServer extends AutoCloseable {
 
     /**
      * Sets Reliability (BACnetReliability; 0 = no-fault-detected). Any other value sets the fault flag of
-     * Status_Flags.
+     * Status_Flags. An object with event reporting then goes to the event state {@code fault}, and back to
+     * {@code normal} with 0; its event algorithm does not run during the fault.
      *
      * @param object the object
      * @param reliability the BACnetReliability number, 0 to 65535
      * @throws IllegalArgumentException if the object is unknown, or the number is out of range
      */
     void setReliability(ObjectIdentifier object, int reliability);
+
+    /**
+     * Gives the Feedback_Value of an output built with {@link LocalObject.Builder#commandFailure}: the state that the
+     * equipment really has. The object is in alarm when it differs from the Present_Value for the time delay. Until
+     * the first call, also after a restart, the server does not compare, and Feedback_Value reads as the
+     * Present_Value.
+     *
+     * @param object the object
+     * @param value  the feedback, with the datatype and the range of the Present_Value
+     * @throws IllegalArgumentException if the object is unknown or was built without {@code commandFailure}, or if the
+     *                                  value does not fit
+     */
+    void updateFeedbackValue(ObjectIdentifier object, BACnetValue value);
 
     /**
      * Sets the overridden flag of Status_Flags (a local override of the physical point).
@@ -319,9 +353,11 @@ public interface BACnetServer extends AutoCloseable {
     /**
      * Adds a record to a Trend Log's Log_Buffer, with the time it was taken (converted to the local time of the
      * server's clock). A full buffer drops its oldest record, unless the log was built with Stop_When_Full; a log
-     * disabled by a write of Enable refuses it. A log built with a Log_DeviceObjectProperty samples that property
-     * itself (polled with a Log_Interval, else when Trigger is written): see
-     * {@code LocalObject.Builder#logDeviceObjectProperty}.
+     * disabled by a write of Enable refuses it. A log built with a Log_DeviceObjectProperty also samples that
+     * property itself: see {@link LocalObject#trendLog}.
+     *
+     * <p>With a {@linkplain Builder#stateStore(StateStore) state store}, the newest records survive a restart. A record
+     * given again before {@link #start()}, with the same time and value as a stored one, is not added twice.
      *
      * @param trendLog a Trend Log of this server
      * @param time     when the value was taken (year 1900..2154)
@@ -353,6 +389,20 @@ public interface BACnetServer extends AutoCloseable {
                       boolean overridden, boolean outOfService);
 
     /**
+     * Adds a record to a Trend Log Multiple, with one value for each of its members. The rules of
+     * {@link #logRecord(ObjectIdentifier, Instant, BACnetValue)} apply.
+     *
+     * @param trendLogMultiple a Trend Log Multiple of this server
+     * @param time             when the values were taken (year 1900 to 2154)
+     * @param values           one value for each member, in their order, each of a type that
+     *                         {@link #logRecord(ObjectIdentifier, Instant, BACnetValue)} accepts
+     * @return {@code false} when the log is disabled, or a full log with Stop_When_Full refused the record
+     * @throws IllegalArgumentException if the object is not a Trend Log Multiple of this server, the number of values is
+     *                                  not the number of members, or a value or the time cannot be logged
+     */
+    boolean logRecord(ObjectIdentifier trendLogMultiple, Instant time, List<BACnetValue> values);
+
+    /**
      * The content of a File object (a copy).
      *
      * @param file a File object of this server
@@ -364,12 +414,14 @@ public interface BACnetServer extends AutoCloseable {
     /**
      * The value of a property the application added: with {@link LocalObject.Builder#property} and its variants, or
      * with {@link Builder#deviceProperty} for the Device object. A list or an array is a
-     * {@link BACnetValue.ValueList}.
+     * {@link BACnetValue.ValueList}. Also the value of a property that
+     * {@link #setProperty(ObjectIdentifier, PropertyIdentifier, BACnetValue) setProperty} changes in a Schedule or a
+     * Calendar object, or in the Device object of a {@linkplain Builder#timeMaster time master}.
      *
      * @param object the object
-     * @param property the property that the application added
+     * @param property the property
      * @return the value
-     * @throws IllegalArgumentException if the object is unknown or the application did not add the property to it
+     * @throws IllegalArgumentException if the object is unknown, or {@code setProperty} does not apply to the property
      */
     BACnetValue property(ObjectIdentifier object, PropertyIdentifier property);
 
@@ -377,11 +429,22 @@ public interface BACnetServer extends AutoCloseable {
      * Changes the value of a property the application added. COV subscribers to it are notified. It needs no
      * {@link WritePolicy}: the policy is for writes from the network.
      *
+     * <p>It also changes the configuration of three types of objects at run time. For the Device object of a
+     * {@linkplain Builder#timeMaster time master}: Time_Synchronization_Recipients, UTC_Time_Synchronization_Recipients,
+     * Time_Synchronization_Interval, Align_Intervals and Interval_Offset. For a
+     * {@linkplain LocalObject#calendar Calendar object}: Date_List. For a
+     * {@linkplain LocalObject#schedule Schedule object}: Weekly_Schedule, Exception_Schedule, Effective_Period,
+     * Schedule_Default, List_Of_Object_Property_References, Priority_For_Writing and, when the object has it,
+     * Write_Every_Scheduled_Action. The new configuration has its effect at once. Make the value with the datatypes of
+     * {@code com.monindo.protocol.bacnet.type}, such as {@code Datatypes.listOf(CalendarEntry.TYPE).encode(entries)}.
+     *
      * @param object the object
-     * @param property the property that the application added
+     * @param property the property
      * @param value    the new value
-     * @throws IllegalArgumentException if the object is unknown, the application did not add the property to it, or
-     *                                  the value has not the datatype the property was declared with
+     * @throws IllegalArgumentException if the object is unknown, the application did not add the property to it and it
+     *                                  is not one of the properties above, or the value has the wrong datatype or is
+     *                                  not valid for the property
+     * @throws IllegalStateException    for the Present_Value of a Schedule object that is in service
      */
     void setProperty(ObjectIdentifier object, PropertyIdentifier property, BACnetValue value);
 
@@ -399,8 +462,12 @@ public interface BACnetServer extends AutoCloseable {
      * Sets the Event_State of an object built with event reporting ({@link LocalObject.EventReporting}). A change
      * records the transition's time stamp (the local time of {@code time}) and, when the transition needs an
      * acknowledgement, clears it in Acked_Transitions; Status_Flags in-alarm follows (COV subscribers are notified).
-     * The server sends no event notification. An analog object built with {@link LocalObject.OutOfRange} sets its own
-     * Event_State from Present_Value; this call still forces it (the algorithm resumes at the next evaluation).
+     * The recipients of the object's {@linkplain LocalObject#notificationClass Notification Class} are notified. An
+     * analog object built with {@link LocalObject.OutOfRange} sets its own Event_State from Present_Value; this call
+     * still forces it (the algorithm resumes at the next evaluation).
+     *
+     * <p>While the {@linkplain #setReliability reliability} of the object is a fault, Event_State is {@code fault} and
+     * the call changes nothing.
      *
      * <p>While Event_Detection_Enable of the object is FALSE (a peer can write it when the {@link WritePolicy} permits
      * it), the call changes nothing: Event_State stays normal.
@@ -411,6 +478,30 @@ public interface BACnetServer extends AutoCloseable {
      * @throws IllegalArgumentException if the object is unknown or has no event reporting
      */
     void setEventState(ObjectIdentifier object, EventState state, Instant time);
+
+    /**
+     * Issues an alert: tells the recipients of an {@linkplain LocalObject#alertEnrollment Alert Enrollment} about
+     * something that is no alarm, such as "filter changed" or "calibration done". An alert has no state, and nobody
+     * acknowledges it.
+     *
+     * {@snippet class=JavadocSnippetsTest region=issue-alert}
+     *
+     * <p>The notification has the event type extended. It holds the vendor identifier of this device,
+     * {@code extendedEventType}, the identifier of {@code source}, then {@code parameters}. The recipients need the
+     * documentation of your product to know what the number and the parameters mean.
+     *
+     * @param alertEnrollment   the Alert Enrollment object
+     * @param source            the object that the alert is about; the Device object when it is about no other object.
+     *                          It becomes the Present_Value of the Alert Enrollment
+     * @param extendedEventType the number that your product gives to this kind of alert, 0 to 4294967295
+     * @param parameters        more data about the alert, or an empty list
+     * @return {@code false} if Event_Detection_Enable of the Alert Enrollment is FALSE: nothing is sent
+     * @throws IllegalArgumentException if an object is unknown, {@code alertEnrollment} is not an Alert Enrollment, the
+     *                                  number is out of range, or the parameters do not fit in one message (about 1400
+     *                                  octets)
+     */
+    boolean issueAlert(ObjectIdentifier alertEnrollment, ObjectIdentifier source, long extendedEventType,
+                       List<ExtendedNotificationParameter> parameters);
 
     /** How the server answers a Who-Is (both reach the requester). */
     enum IAmReply {
@@ -467,6 +558,12 @@ public interface BACnetServer extends AutoCloseable {
         private Consumer<RemoteRequest<WriteGroupRequest>> writeGroupListener;
         private boolean acceptNonStandardWriteGroup;
         private boolean reexecuteSegmentedReads;
+        private boolean allowBroadcastRecipients;
+        private boolean allowRemoteScheduleTargets;
+        private boolean allowRemoteLogMembers;
+        private Consumer<ScheduledWrite> scheduledWriteListener;
+        private Clock clock = Clock.systemDefaultZone();
+        private TimeMaster timeMaster;
         private boolean anomalyReports;
         private Consumer<RemoteRequest<YouAreRequest>> youAreListener;
         private Consumer<RemoteRequest<WhoAmIRequest>> whoAmIListener;
@@ -746,7 +843,9 @@ public interface BACnetServer extends AutoCloseable {
         }
 
         /**
-         * APDU_Segment_Timeout; default the APDU timeout.
+         * APDU_Segment_Timeout; default the APDU timeout. The server waits this time for the Segment-ACK of a
+         * segmented answer, then sends the window again. It waits four times this time for the next segment of a
+         * segmented request.
          *
          * @param timeout the time, 100 ms to 60 s
          * @return this builder
@@ -1029,13 +1128,117 @@ public interface BACnetServer extends AutoCloseable {
         }
 
         /**
-         * Receives every committed AtomicWriteFile, on the callback executor.
+         * Receives every committed AtomicWriteFile, on the callback executor, and every write of File_Size: this one has
+         * no data, and its start position is the new size.
          *
          * @param listener the listener
          * @return this builder
          */
         public Builder fileWriteListener(Consumer<RemoteFileWrite> listener) {
             this.fileWriteListener = Objects.requireNonNull(listener, "listener");
+            return this;
+        }
+
+        /**
+         * Whether the Recipient_List of a Notification Class object can hold a broadcast address. Default
+         * {@code false}: such a recipient is refused, from the network and from the application. For the recipients of the
+         * {@linkplain #timeMaster time master}, it applies to the network only.
+         *
+         * <p>Security effect: with {@code true}, a peer that can write a recipient list makes the server send each
+         * alarm, or the time, to every device of a network. A multicast address and the address of the server itself are always
+         * refused.
+         *
+         * @param allow {@code true} to accept broadcast recipients
+         * @return this builder
+         */
+        public Builder allowBroadcastRecipients(boolean allow) {
+            this.allowBroadcastRecipients = allow;
+            return this;
+        }
+
+        /**
+         * Whether a {@linkplain LocalObject#schedule Schedule object} can write properties of other devices. Default
+         * {@code false}: such a member is refused, from the network and from the application.
+         *
+         * <p>Security effect: with {@code true}, a peer that can write the List_Of_Object_Property_References of a
+         * schedule makes this server write to other devices, with the address and the permissions of this server. The
+         * server finds a device with Who-Is and I-Am, which nobody authenticates.
+         *
+         * <p>Each write carries the {@linkplain LocalObject.Builder#priorityForWriting priority of the schedule}. Most
+         * devices ignore it for a property that is not commandable. Some devices refuse the write with
+         * {@code property}/{@code write-access-denied}; Reliability is then {@code configuration-error}.
+         *
+         * @param allow {@code true} to accept members on other devices
+         * @return this builder
+         */
+        public Builder allowRemoteScheduleTargets(boolean allow) {
+            this.allowRemoteScheduleTargets = allow;
+            return this;
+        }
+
+        /**
+         * Whether a {@linkplain LocalObject#trendLog Trend Log} or a {@linkplain LocalObject#trendLogMultiple Trend Log
+         * Multiple} can log properties of other devices. Default {@code false}: such a member is refused, from the network
+         * and from the application.
+         *
+         * <p>Security effect: with {@code true}, a peer that can write the members of a Trend Log Multiple makes this
+         * server read other devices, with the address and the permissions of this server, and reads the values in the log.
+         * The server finds a device with Who-Is and I-Am, which nobody authenticates, so a logged value of another device
+         * proves nothing.
+         *
+         * @param allow {@code true} to accept members on other devices
+         * @return this builder
+         */
+        public Builder allowRemoteLogMembers(boolean allow) {
+            this.allowRemoteLogMembers = allow;
+            return this;
+        }
+
+        /**
+         * Receives each write of a {@linkplain LocalObject#schedule Schedule object}, on the callback executor: to
+         * drive the process, or to keep a record. It also receives each new failure; the same failure of the same
+         * member comes again only after a success. The {@linkplain #writeListener write listener} and the
+         * {@linkplain #writeHandler write handler} get only what the network writes.
+         *
+         * @param listener the listener
+         * @return this builder
+         */
+        public Builder scheduledWriteListener(Consumer<ScheduledWrite> listener) {
+            this.scheduledWriteListener = Objects.requireNonNull(listener, "listener");
+            return this;
+        }
+
+        /**
+         * The clock and the time zone of the device. Default {@link Clock#systemDefaultZone()}. The schedules, the
+         * calendars, the logs and the time stamps of events follow it, and Local_Date, Local_Time, UTC_Offset and
+         * Daylight_Savings_Status of the Device object give its time.
+         *
+         * <p>The server reads the clock at least once each second, so a jump of the clock, or a change to or from
+         * daylight saving time, has an effect within one second. The server never sets a clock. An application that
+         * follows the {@linkplain #timeSyncListener time synchronizations} of the network, and cannot set the clock of
+         * the computer, gives a clock of its own here. The clock must be thread-safe and must not block.
+         *
+         * @param clock the clock
+         * @return this builder
+         */
+        public Builder clock(Clock clock) {
+            this.clock = Objects.requireNonNull(clock, "clock");
+            return this;
+        }
+
+        /**
+         * Makes the server a time master: it sends the time of its {@linkplain #clock clock} to other devices, and its
+         * Device object has the properties of the function. Default: the server sends no time and has no such property.
+         *
+         * <p>Security effect: see {@linkplain TimeMaster##network what the network can change}.
+         *
+         * @param settings the recipients and the interval. {@link #build()} checks the recipients: at most
+         *                 {@link ServerLimits#maxRecipientsPerClass()} in a list, no multicast address, and not the server
+         *                 itself
+         * @return this builder
+         */
+        public Builder timeMaster(TimeMaster settings) {
+            this.timeMaster = Objects.requireNonNull(settings, "settings");
             return this;
         }
 
@@ -1284,6 +1487,7 @@ public interface BACnetServer extends AutoCloseable {
          * @return the server
          * @throws IllegalStateException if the device, the vendor or the bind address was not chosen, or if two options
          *                               do not apply together, for example BACnet/IPv6 with the address {@code ::}
+         * @throws IllegalArgumentException if the server refuses a recipient of the {@linkplain #timeMaster time master}
          */
         public BACnetServer build() {
             SecureConnect secure = secureConnect;
@@ -1341,7 +1545,7 @@ public interface BACnetServer extends AutoCloseable {
             ServerConfig.Access access = new ServerConfig.Access(writePolicy, writeHandler, writeListener,
                     deviceControlPolicy, reinitializeHandler, timeSyncListener, objectManagementPolicy,
                     objectManagementListener, fileWritePolicy, fileWriteListener, alarmAcknowledgementPolicy,
-                    alarmAcknowledgementListener);
+                    alarmAcknowledgementListener, scheduledWriteListener);
             ServiceHandlers handlers = new ServiceHandlers(listElementPolicy, privateTransferHandler,
                     textMessageHandler, lifeSafetyHandler, writeGroupListener, acceptNonStandardWriteGroup,
                     youAreListener, whoAmIListener, auditNotificationHandler, auditLogQueryHandler,
@@ -1349,7 +1553,8 @@ public interface BACnetServer extends AutoCloseable {
             ServerConfig config = new ServerConfig(identity, network, timers, execution, access,
                     new ServerConfig.BacnetSc(secure, hub, directAccept, networkPort), peerFilter, iAmReply,
                     announceOnStart, limits, node, List.copyOf(deviceProperties), handlers,
-                    Optional.ofNullable(stateStore), reexecuteSegmentedReads);
+                    Optional.ofNullable(stateStore), reexecuteSegmentedReads, allowBroadcastRecipients,
+                    allowRemoteScheduleTargets, allowRemoteLogMembers, clock, Optional.ofNullable(timeMaster));
             return new DefaultBACnetServer(config, deviceControlPassword);
         }
 

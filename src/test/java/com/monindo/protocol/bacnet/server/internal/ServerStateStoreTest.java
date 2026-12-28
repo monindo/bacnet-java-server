@@ -647,7 +647,8 @@ class ServerStateStoreTest {
             assertThat(read(p, LOG, PropertyIdentifier.BUFFER_SIZE)).isEqualTo(unsigned(50));
             assertThat(read(p, LOG, PropertyIdentifier.LOG_INTERVAL)).isEqualTo(unsigned(6_000));
             assertThat(read(p, LOG, PropertyIdentifier.START_TIME)).isEqualTo(start);
-            assertThat(read(p, LOG, PropertyIdentifier.RECORD_COUNT)).isEqualTo(unsigned(0));
+            assertThat(read(p, LOG, PropertyIdentifier.RECORD_COUNT)).as("buffer-purged and log-disabled")
+                    .isEqualTo(unsigned(2));
             assertThat(read(p, analog, PropertyIdentifier.OBJECT_NAME))
                     .isEqualTo(BACnetValue.CharacterString.of("remote"));
             assertThat(read(p, analog, PropertyIdentifier.PRESENT_VALUE)).isEqualTo(real(4.5f));

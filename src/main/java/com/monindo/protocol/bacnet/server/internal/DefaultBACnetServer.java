@@ -13,6 +13,7 @@ import com.monindo.protocol.bacnet.EventState;
 import com.monindo.protocol.bacnet.tsm.TsmLimits;
 import com.monindo.protocol.bacnet.DeviceIdentifier;
 import com.monindo.protocol.bacnet.server.LocalObject;
+import com.monindo.protocol.bacnet.server.ScheduledWrite;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.Priority;
@@ -36,11 +37,13 @@ import com.monindo.protocol.bacnet.node.internal.DefaultBACnetNode;
 import com.monindo.protocol.bacnet.node.internal.DeviceIdentity;
 import com.monindo.protocol.bacnet.node.internal.LinkOpener;
 import com.monindo.protocol.bacnet.node.internal.NodeSettings;
+import com.monindo.protocol.bacnet.node.internal.Reach;
 import com.monindo.protocol.bacnet.node.internal.ServerRole;
 import com.monindo.protocol.bacnet.transport.Link;
 import com.monindo.protocol.bacnet.tsm.Frames;
 import com.monindo.protocol.bacnet.tsm.TransactionManager;
 import com.monindo.protocol.bacnet.tsm.TsmEvents;
+import com.monindo.protocol.bacnet.type.ExtendedNotificationParameter;
 import com.monindo.protocol.bacnet.type.YouAreRequest;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -95,12 +98,17 @@ public final class DefaultBACnetServer implements BACnetServer {
     private final NotificationEvents tsmEvents = new NotificationEvents();
     private final Counters stats = new Counters();
     /** The time zone of the local times the server keeps (file modification, log records, event time stamps). */
-    private final ZoneId zone = ZoneId.systemDefault();
+    private final ZoneId zone;
     private final Diagnostics diagnostics;
     private final ObjectDatabase database;
     private final Outbox outbox;
     private final CovHandler cov;
     private final DiscoveryHandler discovery;
+    private final RecipientBindings bindings;
+    private final EventDistributor notifications;
+    private final ScheduledWriter schedules;
+    private final LogReader logs;
+    private final TimeSynchronizer times;
     private final DeviceManagementHandler devices;
     /** The service that executes each confirmed request, by service choice. */
     private final Map<Integer, ConfirmedHandler> handlers;
@@ -109,6 +117,7 @@ public final class DefaultBACnetServer implements BACnetServer {
     private final SegmentSender segments;
     private final SegmentReceiver requestSegments;
     private final MessageHandler messages;
+    private final AlarmEventHandler alarms;
     private final ResponseCache responses;
     /** {@code null} without a state store. */
     private final StatePersistence persistence;
@@ -130,6 +139,7 @@ public final class DefaultBACnetServer implements BACnetServer {
     public DefaultBACnetServer(ServerConfig config, Password deviceControlPassword) {
         this.config = Objects.requireNonNull(config, "config");
         this.limits = config.limits();
+        this.zone = config.clock().getZone();
         this.decodeLimits = new DecodeLimits(limits.maxNestingDepth(), limits.maxDecodedValues());
         this.ownsNode = config.node() == null;
         this.node = ownsNode ? privateNode(config) : (DefaultBACnetNode) config.node();
@@ -143,7 +153,7 @@ public final class DefaultBACnetServer implements BACnetServer {
         if (node.anomalyReports() != null) {
             node.anomalyReports().library("bacnet-server", DefaultBACnetServer.class);
         }
-        this.database = new ObjectDatabase(config, () -> LocalDateTime.now(zone));
+        this.database = new ObjectDatabase(config);
         database.addPorts(routingPorts(node, config));
         this.outbox = new Outbox(this::link, stats, diagnostics, new RateLimiter(limits.maxErrorRepliesPerSecond()));
         this.segments = new SegmentSender(limits.maxSegmentedResponses(), limits.maxSegmentedResponsesPerPeer(),
@@ -151,7 +161,7 @@ public final class DefaultBACnetServer implements BACnetServer {
                 () -> diagnostics.emit(Kind.SEGMENTATION_FAILURE, null, "segmented response aborted: no Segment-ACK"));
         this.requestSegments = new SegmentReceiver(limits.maxSegmentedRequests(), limits.maxSegmentedRequestsPerPeer(),
                 limits.maxSegmentsPerRequest(), limits.proposedWindowSize(),
-                config.timers().segmentTimeout().multipliedBy(config.timers().retries() + 1L), scheduler, new SegmentReceiverOutput());
+                config.timers().segmentTimeout(), scheduler, new SegmentReceiverOutput());
         this.requestLimiter = new RateLimiter(limits.maxRequestsPerSecond());
         this.requests = new RequestScheduler(limits.maxQueuedRequests(), limits.maxConcurrentRequests(),
                 e -> failed("request", e));
@@ -171,18 +181,40 @@ public final class DefaultBACnetServer implements BACnetServer {
         this.cov = new CovHandler(context, node, this::link, outbox, devices::communication, tsmEvents);
         this.discovery = new DiscoveryHandler(context, outbox, devices::communication,
                 new RateLimiter(limits.maxIAmPerSecond()));
+        RecipientAddresses recipients = new RecipientAddresses(config, node);
+        try {
+            this.database.setRecipientRules(recipients, node.isRouter() ? List.of(1, 2) : List.of(0));
+        } catch (IllegalArgumentException e) { // a recipient of the time master is refused: nothing stays open
+            if (ownsNode) {
+                node.close();
+            }
+            throw e;
+        }
+        this.bindings = new RecipientBindings(recipients, outbox, diagnostics, node.isVirtual());
+        this.notifications = new EventDistributor(context, outbox, devices::communication, tsmEvents, recipients,
+                bindings);
+        this.schedules = new ScheduledWriter(context, devices::communication, tsmEvents, bindings);
+        this.database.schedules().setReporter(this::scheduledWrite);
+        this.logs = new LogReader(context, devices::communication, tsmEvents, bindings);
+        this.times = new TimeSynchronizer(context, outbox, devices::communication, recipients, bindings);
         this.database.setListener(new ObjectDatabase.ChangeListener() {
             @Override
             public void changed(ObjectIdentifier object) {
+                notifications.objectChanged(object);
                 cov.engine().objectChanged(object);
+                schedules.objectChanged(object);
+                logs.objectChanged(object);
             }
 
             @Override
             public void removed(ObjectIdentifier object) {
                 cov.engine().objectRemoved(object);
+                schedules.objectChanged(object);
+                logs.objectChanged(object);
             }
         });
         this.messages = new MessageHandler(context);
+        this.alarms = new AlarmEventHandler(context, notifications, node.routedNetwork());
         this.handlers = handlers(context);
         if (config.sc().secureConnect() != null) {
             // The BACnet/SC link carries what the server adds to it: whichever role starts the node opens it here.
@@ -200,7 +232,6 @@ public final class DefaultBACnetServer implements BACnetServer {
         ListElementHandler lists = new ListElementHandler(context);
         FileHandler files = new FileHandler(context);
         ObjectManagementHandler objects = new ObjectManagementHandler(context);
-        AlarmEventHandler alarms = new AlarmEventHandler(context);
         return Map.ofEntries(
                 Map.entry(ServiceChoice.READ_PROPERTY, properties::readProperty),
                 Map.entry(ServiceChoice.READ_PROPERTY_MULTIPLE, properties::readPropertyMultiple),
@@ -219,6 +250,7 @@ public final class DefaultBACnetServer implements BACnetServer {
                 Map.entry(ServiceChoice.GET_ALARM_SUMMARY, alarms::alarmSummary),
                 Map.entry(ServiceChoice.GET_ENROLLMENT_SUMMARY, alarms::enrollmentSummary),
                 Map.entry(ServiceChoice.ACKNOWLEDGE_ALARM, alarms::acknowledge),
+                Map.entry(ServiceChoice.CONFIRMED_EVENT_NOTIFICATION, alarms::eventNotification),
                 Map.entry(ServiceChoice.ADD_LIST_ELEMENT, lists::change),
                 Map.entry(ServiceChoice.REMOVE_LIST_ELEMENT, lists::change),
                 Map.entry(ServiceChoice.SUBSCRIBE_COV_PROPERTY_MULTIPLE, cov::subscribeMultiple),
@@ -320,6 +352,27 @@ public final class DefaultBACnetServer implements BACnetServer {
         if (config.announceOnStart()) {
             discovery.broadcastIAm();
         }
+        notifications.start();
+        database.schedules().start();
+        database.logs().start();
+        times.start();
+    }
+
+    /** A Schedule object wrote a member, or could not. */
+    private void scheduledWrite(ScheduledWrite write) {
+        if (write.failure().isEmpty()) {
+            stats.scheduledWrites.increment();
+        } else {
+            stats.scheduledWritesFailed.increment();
+            diagnostics.emit(Kind.SCHEDULED_WRITE_FAILED, null, write.schedule() + " to "
+                    + write.target().deviceIdentifier().map(d -> d + " ").orElse("") + write.target().objectIdentifier()
+                    + " " + write.target().propertyIdentifier().name() + " @" + write.priority().level() + ": "
+                    + write.failure().get());
+        }
+        Consumer<ScheduledWrite> listener = config.access().scheduledWriteListener();
+        if (listener != null) {
+            alarms.callback(() -> listener.accept(write)); // in order with the write listener
+        }
     }
 
     private void closeSecureLink() {
@@ -370,10 +423,15 @@ public final class DefaultBACnetServer implements BACnetServer {
                 return;
             }
             state = State.CLOSED;
+            notifications.close();
+            schedules.close();
+            logs.close();
+            times.close();
             if (sweeper != null) {
                 sweeper.cancel(false);
             }
         }
+        database.schedules().stop();
         node.detach(role);
         if (ownsNode) {
             node.stop();
@@ -443,6 +501,11 @@ public final class DefaultBACnetServer implements BACnetServer {
     }
 
     @Override
+    public void sendTimeSynchronization() {
+        times.sendNow();
+    }
+
+    @Override
     public CompletionStage<Void> broadcastYouAre(YouAreRequest request) {
         Objects.requireNonNull(request, "request");
         if (isRunning() && devices.communication() == CommunicationState.ENABLED) {
@@ -456,6 +519,11 @@ public final class DefaultBACnetServer implements BACnetServer {
         return database;
     }
 
+    /** For tests: the time master, to run its periodic work at a chosen time. */
+    TimeSynchronizer times() {
+        return times;
+    }
+
     /** For tests: {@code true} when no password is configured or the configured one was overwritten. */
     boolean deviceControlPasswordCleared() {
         return devices.passwordCleared();
@@ -464,8 +532,12 @@ public final class DefaultBACnetServer implements BACnetServer {
     /** Periodic housekeeping (scheduler): polled logs, event delays, COV lifetimes and expired duplicate-cache entries. */
     /** The periodic work. A scheduled task that throws is never run again, so no failure leaves this method. */
     private void sweep() {
-        guarded(database::tick); // polled Trend Logs and out-of-range Time_Delay
+        guarded(database::tick); // trend logs and out-of-range Time_Delay
         guarded(() -> cov.engine().sweep());
+        guarded(notifications::sweep);
+        guarded(schedules::run);
+        guarded(logs::run);
+        guarded(times::run);
         guarded(() -> responses.sweep(System.nanoTime()));
     }
 
@@ -530,6 +602,11 @@ public final class DefaultBACnetServer implements BACnetServer {
     }
 
     @Override
+    public void updateFeedbackValue(ObjectIdentifier object, BACnetValue value) {
+        database.updateFeedbackValue(object, value);
+    }
+
+    @Override
     public void setOverridden(ObjectIdentifier object, boolean overridden) {
         database.setOverridden(object, overridden);
     }
@@ -544,6 +621,11 @@ public final class DefaultBACnetServer implements BACnetServer {
                              boolean fault, boolean overridden, boolean outOfService) {
         return database.logs().logRecord(trendLog, local(time), value,
                 new BACnetValue.BitString(inAlarm, fault, overridden, outOfService));
+    }
+
+    @Override
+    public boolean logRecord(ObjectIdentifier trendLogMultiple, Instant time, List<BACnetValue> values) {
+        return database.logs().logRecord(trendLogMultiple, local(time), values);
     }
 
     @Override
@@ -569,6 +651,12 @@ public final class DefaultBACnetServer implements BACnetServer {
     @Override
     public void setEventState(ObjectIdentifier object, EventState state, Instant time) {
         database.events().setEventState(object, state, local(time));
+    }
+
+    @Override
+    public boolean issueAlert(ObjectIdentifier alertEnrollment, ObjectIdentifier source, long extendedEventType,
+                              List<ExtendedNotificationParameter> parameters) {
+        return database.events().issueAlert(alertEnrollment, source, extendedEventType, List.copyOf(parameters));
     }
 
     private LocalDateTime local(Instant time) {
@@ -636,7 +724,17 @@ public final class DefaultBACnetServer implements BACnetServer {
 
         @Override
         public void unconfirmedRequest(BACnetAddress source, Apdu.UnconfirmedRequest request) {
-            onUnconfirmedRequest(source, request);
+            onUnconfirmedRequest(source, request, Reach.BROADCAST);
+        }
+
+        @Override
+        public void unconfirmedRequest(BACnetAddress source, Apdu.UnconfirmedRequest request, Reach reach) {
+            onUnconfirmedRequest(source, request, reach);
+        }
+
+        @Override
+        public boolean takesEventNotifications() {
+            return database.events().takesRemote();
         }
 
         @Override
@@ -648,6 +746,16 @@ public final class DefaultBACnetServer implements BACnetServer {
         public void requesterAbort(BACnetAddress source, int invokeId) {
             segments.onAbort(source, invokeId);
             requestSegments.onAbort(source, invokeId);
+        }
+
+        @Override
+        public void routerAnnounced(BACnetAddress router, List<Integer> networks) {
+            if (bindings.routerAnnounced(router, networks)) {
+                notifications.addressLearned();
+                schedules.run();
+                logs.run();
+                times.addressLearned();
+            }
         }
 
         @Override
@@ -789,7 +897,7 @@ public final class DefaultBACnetServer implements BACnetServer {
         return true;
     }
 
-    private void onUnconfirmedRequest(BACnetAddress source, Apdu.UnconfirmedRequest u) {
+    private void onUnconfirmedRequest(BACnetAddress source, Apdu.UnconfirmedRequest u, Reach reach) {
         try {
             switch (u.serviceChoice()) {
                 case ServiceChoice.WHO_IS -> discovery.onWhoIs(source, DiscoveryCodec.decodeWhoIs(u.parameters(), decodeLimits));
@@ -798,7 +906,17 @@ public final class DefaultBACnetServer implements BACnetServer {
                 case ServiceChoice.TIME_SYNCHRONIZATION, ServiceChoice.UTC_TIME_SYNCHRONIZATION ->
                         devices.onTimeSync(source, DeviceManagementCodec.decodeTimeSynchronization(u.parameters(), decodeLimits),
                                 u.serviceChoice() == ServiceChoice.UTC_TIME_SYNCHRONIZATION);
-                // I-Am, I-Have, COV and event notifications and unknown services are not served.
+                case ServiceChoice.I_AM -> {
+                    if (bindings.deviceAnnounced(source, DiscoveryCodec.decodeIAm(u.parameters(), decodeLimits))) {
+                        notifications.addressLearned();
+                        schedules.run();
+                        logs.run();
+                        times.addressLearned();
+                    }
+                }
+                case ServiceChoice.UNCONFIRMED_EVENT_NOTIFICATION ->
+                        alarms.onEventNotification(source, u.parameters(), reach);
+                // I-Have, COV notifications and unknown services are not served.
                 default -> messages.onUnconfirmed(source, u);
             }
         } catch (DecodeException e) {
@@ -821,7 +939,7 @@ public final class DefaultBACnetServer implements BACnetServer {
                 || service == ServiceChoice.GET_ENROLLMENT_SUMMARY;
     }
 
-    /** The services that ask a policy before they act: they run in order per peer. */
+    /** The services that ask a policy before they act, and event notifications: they run in order per peer. */
     private static boolean callsApplication(int service) {
         return service == ServiceChoice.WRITE_PROPERTY || service == ServiceChoice.WRITE_PROPERTY_MULTIPLE
                 || service == ServiceChoice.DEVICE_COMMUNICATION_CONTROL || service == ServiceChoice.REINITIALIZE_DEVICE
@@ -831,7 +949,7 @@ public final class DefaultBACnetServer implements BACnetServer {
                 || service == ServiceChoice.CONFIRMED_PRIVATE_TRANSFER
                 || service == ServiceChoice.CONFIRMED_TEXT_MESSAGE || service == ServiceChoice.LIFE_SAFETY_OPERATION
                 || service == ServiceChoice.CONFIRMED_AUDIT_NOTIFICATION || service == ServiceChoice.AUDIT_LOG_QUERY
-                || service == ServiceChoice.AUTH_REQUEST;
+                || service == ServiceChoice.AUTH_REQUEST || service == ServiceChoice.CONFIRMED_EVENT_NOTIFICATION;
     }
 
     /** Executes one confirmed request and sends its answer. Never throws. */

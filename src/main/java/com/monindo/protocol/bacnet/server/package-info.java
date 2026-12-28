@@ -38,6 +38,10 @@
  *         {@link com.monindo.protocol.bacnet.server.RemoteRequest},
  *         {@link com.monindo.protocol.bacnet.server.TimeSynchronization}</th>
  *         <td>the requests, as the policies, the handlers and the listeners get them</td></tr>
+ *     <tr><th scope="row">{@link com.monindo.protocol.bacnet.server.ScheduledWrite}</th>
+ *         <td>a write that a Schedule object of the server made, or could not make</td></tr>
+ *     <tr><th scope="row">{@link com.monindo.protocol.bacnet.server.TimeMaster}</th>
+ *         <td>who gets the time of the server, and when</td></tr>
  *     <tr><th scope="row">{@link com.monindo.protocol.bacnet.server.StateStore},
  *         {@link com.monindo.protocol.bacnet.server.StoredState},
  *         {@link com.monindo.protocol.bacnet.server.StateBatch}</th>

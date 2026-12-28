@@ -1,7 +1,7 @@
 # Compatibility
 
 The third-party BACnet clients that were tested against bacnet-java-server, and the result of a run of standard test
-cases. The tests ran on 2026-12-24. Each section gives its date and its version.
+cases. The tests ran on 2026-12-28. Each section gives its date and its version.
 
 ## Test conditions
 
@@ -10,9 +10,9 @@ cases. The tests ran on 2026-12-24. Each section gives its date and its version.
 - For the tests, the server allows writes and device control. By default, it refuses them. The tests of objects
   loaded from an EDE file keep the default. The tests of the device simulator use its own options only.
 
-## Basic services, 2026-12-24
+## Basic services, 2026-12-28
 
-Version 0.2.0.
+Version 0.2.1.
 
 | Client | Discovery | Read | Write with priority, relinquish | Refused write | Unknown object and property |
 |---|---|---|---|---|---|
@@ -30,9 +30,9 @@ BACnet4J or BACpypes3.
 3. PLC4Go cannot read Status_Flags.
 4. PLC4Go waits until its timeout for the answer to an unknown property.
 
-## Other services, 2026-12-24
+## Other services, 2026-12-28
 
-Version 0.2.0.
+Version 0.2.1.
 
 | Client | Services | Result |
 |---|---|---|
@@ -49,9 +49,63 @@ Version 0.2.0.
    [`acceptNonStandardWriteGroup(true)`](../how-to/handle-services.md#receive-writegroup-from-stacks-that-use-another-layout)
    accepts it.
 
-## Standard test cases, 2026-12-24
+## Alarm notifications, 2026-12-28
 
-Version 0.2.0.
+Version 0.2.1.
+
+Each recipient adds itself to the recipient list, receives a confirmed alarm notification, acknowledges the alarm, and
+receives the acknowledgement notification and the return to normal.
+
+| Recipient | Add and remove itself | Alarm | Acknowledge | Acknowledgement notification | Return to normal |
+|---|---|---|---|---|---|
+| BACnet4J 7.0.0-SNAPSHOT (1) | Yes | Yes | Yes | Yes | Yes |
+| BACpypes3 0.1.1 (1) | Yes | Yes | Yes | Yes | Yes |
+
+Then it subscribes to the Notification Forwarder of the server, receives an alarm and an alert through it, and reads
+the Event Log with ReadRange.
+
+| Recipient | Subscribe and unsubscribe | Forwarded alarm | Forwarded alert | Read the Event Log |
+|---|---|---|---|---|
+| BACnet4J 7.0.0-SNAPSHOT | Yes | Yes | Yes | Yes |
+| BACpypes3 0.1.1 | Yes | Yes | Yes | Yes |
+
+A test tool of this project runs 22 test cases of alarms: recipients, filters, limits, delays, acknowledgements,
+summaries, the Event Log, the forwarder and alerts. 20 pass. In the other 2, the server does not do what the test case
+expects:
+
+| Test case | Behaviour of the server |
+|---|---|
+| A broadcast recipient | The server refuses the broadcast recipient and keeps the earlier recipient, which then receives the alarm. The test case expects no notification. |
+| A fault, through a write of Reliability | Reliability is not writable from the network, so the test case makes no fault. The application sets it with `setReliability`. |
+
+
+## Schedules, trend logs and time, 2026-12-28
+
+Version 0.2.1.
+
+BACpypes3 0.1.1 wrote a weekly schedule and an exception for a calendar, added a date to the calendar, and gave the
+schedule two targets: an object of the server, then an object of a bacnet-stack 1.8.0-rc4 device. Each target got the
+values.
+
+BACpypes3 0.1.1 then gave a Trend Log Multiple two members, an object of the server and an object of the same
+bacnet-stack device, and wrote Trigger. The record had the two values. It also read a record that a Trend Log made at
+a change of value.
+
+BACpypes3 0.1.1 also wrote the recipients and the interval of the time master, and received the local time and UTC.
+The server then set the clock of a bacnet-stack device. With empty lists, it sent no more.
+
+A test tool of this project runs 32 test cases of schedules, trend logs and time: dates, transitions, exceptions,
+midnight, clock changes, daylight saving time, restarts, refused configurations, writes to another device, polled,
+triggered and change-of-value logs, and the time master. 30 pass. The other 2:
+
+| Test case | Behaviour of the server |
+|---|---|
+| A date range in a Calendar whose first or last date is only partly specified | The server refuses it with value-out-of-range. An end of a range is a complete date, or it is open. |
+| What a Schedule keeps after a restart | The tested server has no state store, so its schedule starts again with the configured content. With a state store, the server keeps the changes. |
+
+## Standard test cases, 2026-12-28
+
+Version 0.2.1.
 
 A test tool of this project sends 148 standard test cases to the server: discovery, ReadProperty and
 ReadPropertyMultiple, writes and the priority array, COV, object types, error answers, segmentation, device
@@ -64,12 +118,12 @@ permits:
 | DeviceCommunicationControl disables the device | The server has a password, and the test case sends none. |
 | What-Is-Network-Number | In this test, the node of the server has no configured network number and is not a gateway, so it does not answer. The standard requires this. |
 
-On 2026-12-24, the BACnet/SC hub function of the server passed the 38 hub test cases of the same tool: connection
+On 2026-12-28, the BACnet/SC hub function of the server passed the 38 hub test cases of the same tool: connection
 rules, certificate checks, TLS version, heartbeat and disconnect.
 
-## Virtual devices behind a gateway, 2026-12-24
+## Virtual devices behind a gateway, 2026-12-28
 
-Version 0.2.0.
+Version 0.2.1.
 
 One gateway node (Device 4100 on network 100) routes to a virtual network (2001) with three virtual devices, 5001 to
 5003. A write policy allows writes on 5001; 5002 and 5003 keep the default. Each client ran twice: on network 100,
@@ -91,9 +145,9 @@ the router (the 12 that can pass a router).
    back onto network 100, and the gateway discards a message that comes back to its own network. Behind the router,
    BACnet4J passed.
 
-## Objects loaded from an EDE file, 2026-12-24
+## Objects loaded from an EDE file, 2026-12-28
 
-Version 0.2.0.
+Version 0.2.1.
 
 A server loads one device of an EDE file set that this project wrote: nine objects, analog, binary and multi-state.
 A gateway loads the two devices of the same set as virtual devices. The set also has two rows that the server cannot
@@ -128,9 +182,9 @@ that the server loaded: name, description, units, ranges, priority array, relinq
 11. The three multi-state objects of the source have no State_Text, so the file does not give their number of
     states. The server does not load them, and reports them.
 
-## Device simulator, 2026-12-24
+## Device simulator, 2026-12-28
 
-Version 0.2.0.
+Version 0.2.1.
 
 The [device simulator](simulator-options.md) runs in a container, as a user runs it, with the EDE file set of the
 section above. One simulator publishes device 6001. Another publishes both devices of the set behind a gateway

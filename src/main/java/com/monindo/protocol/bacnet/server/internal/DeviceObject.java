@@ -9,12 +9,17 @@ import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.node.internal.DefaultBACnetNode;
 import com.monindo.protocol.bacnet.node.internal.DeviceIdentity;
 import com.monindo.protocol.bacnet.node.internal.DeviceModel;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.zone.ZoneRules;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
  * The Device object of the server: the properties of {@link DeviceModel} with the object list, services and object types
- * of the database. Nothing in it is writable from the network. Accessed under the {@link ObjectDatabase} lock.
+ * of the database. Only the properties of the time master are writable from the network. Accessed under the {@link ObjectDatabase} lock.
  */
 final class DeviceObject implements ServedObject {
 
@@ -64,13 +69,35 @@ final class DeviceObject implements ServedObject {
         32, // time-synchronization
         36, // utc-time-synchronization
     };
+    /** Claimed only with an Event Log or a Notification Forwarder that takes the notifications of other devices. */
+    static final int[] SERVICES_EVENTS = {
+        2,  // confirmed-event-notification
+        29, // unconfirmed-event-notification
+    };
+    /** The local time of the device and its relation to UTC. */
+    private static final List<PropertyIdentifier> TIME = List.of(PropertyIdentifier.LOCAL_DATE,
+            PropertyIdentifier.LOCAL_TIME, PropertyIdentifier.UTC_OFFSET, PropertyIdentifier.DAYLIGHT_SAVINGS_STATUS);
+
     private final DeviceModel model;
     private final AddedProperties added;
+    /** {@code null} when the server is not a time master. */
+    private TimeMasterSettings timeMaster;
+    private final ServerConfig config;
+    private final Supplier<LocalDateTime> clock;
     private long databaseRevision;
 
-    DeviceObject(ServerConfig config, Supplier<List<ObjectIdentifier>> objectList) {
+    /**
+     * @param takesEvents whether an object of the server takes the event notifications of other devices
+     * @param rules       which recipients the time master takes; read when it is needed
+     */
+    DeviceObject(ServerConfig config, Supplier<List<ObjectIdentifier>> objectList, BooleanSupplier takesEvents,
+                 Supplier<LocalDateTime> clock, Supplier<RecipientRules> rules) {
+        this.config = config;
+        this.clock = clock;
         DeviceIdentity identity = config.identity();
         this.added = new AddedProperties(config.deviceProperties());
+        this.timeMaster = config.timeMaster().map(t -> new TimeMasterSettings(t, rules,
+                config.limits().maxRecipientsPerClass())).orElse(null);
         DefaultBACnetNode node = (DefaultBACnetNode) config.node();
         this.model = new DeviceModel(new DeviceModel.Settings(identity, segmentation(config.limits()),
                 config.limits().maxSegmentedRequests() > 0 ? config.limits().maxSegmentsPerRequest() : 0,
@@ -79,9 +106,38 @@ final class DeviceObject implements ServedObject {
                 config.sc().secureConnect() == null ? null : config.sc().secureConnect().deviceUuid()),
                 objectList,
                 () -> servicesSupported(config.access().timeSyncListener() != null, node != null && node.hasClient(),
-                        config.handlers().services()),
+                        takesEvents.getAsBoolean(), config.handlers().services()),
                 () -> objectTypesSupported(config.sc().networkPort() != null),
                 () -> databaseRevision);
+    }
+
+    private DeviceObject(DeviceObject o) {
+        this.model = o.model;
+        this.added = o.added.copy();
+        this.timeMaster = o.timeMaster == null ? null : o.timeMaster.copy();
+        this.config = o.config;
+        this.clock = o.clock;
+        this.databaseRevision = o.databaseRevision;
+    }
+
+    @Override
+    public ServedObject copy() {
+        return new DeviceObject(this);
+    }
+
+    /** The settings of the time master, or {@code null}. */
+    TimeMasterSettings timeMaster() {
+        return timeMaster;
+    }
+
+    /** Whether the server has {@code p} as a property of the time master: the only ones that a write changes. */
+    boolean isWritable(PropertyIdentifier p) {
+        return timeMaster != null && TimeMasterSettings.PROPERTIES.contains(p);
+    }
+
+    /** Takes the settings that were loaded into a copy. */
+    void restore(DeviceObject loaded) {
+        timeMaster = loaded.timeMaster;
     }
 
     @Override
@@ -96,7 +152,12 @@ final class DeviceObject implements ServedObject {
 
     @Override
     public List<PropertyIdentifier> properties() {
-        return added.after(model.properties());
+        List<PropertyIdentifier> own = new ArrayList<>(model.properties());
+        own.addAll(TIME);
+        if (timeMaster != null) {
+            own.addAll(TimeMasterSettings.PROPERTIES);
+        }
+        return added.after(own);
     }
 
     @Override
@@ -106,7 +167,8 @@ final class DeviceObject implements ServedObject {
 
     @Override
     public boolean isOptional(PropertyIdentifier property) {
-        return added.contains(property) || DeviceModel.isOptional(property);
+        return added.contains(property) || TIME.contains(property) || isWritable(property)
+                || DeviceModel.isOptional(property);
     }
 
     @Override
@@ -128,9 +190,9 @@ final class DeviceObject implements ServedObject {
     }
 
     /** {@code client}: a client shares the node, so the device also processes what a client processes. */
-    static BACnetValue.BitString servicesSupported(boolean timeSync, boolean client, int... handled) {
-        return timeSync ? DeviceModel.services(client, SERVICES_EXECUTED, handled, SERVICES_TIME_SYNC)
-                : DeviceModel.services(client, SERVICES_EXECUTED, handled);
+    static BACnetValue.BitString servicesSupported(boolean timeSync, boolean client, boolean events, int... handled) {
+        return DeviceModel.services(client, SERVICES_EXECUTED, handled, timeSync ? SERVICES_TIME_SYNC : new int[0],
+                events ? SERVICES_EVENTS : new int[0]);
     }
 
     static BACnetValue.BitString objectTypesSupported() {
@@ -156,6 +218,27 @@ final class DeviceObject implements ServedObject {
 
     @Override
     public BACnetValue read(PropertyIdentifier p) {
-        return added.contains(p) ? added.value(p) : model.read(p);
+        if (p.equals(PropertyIdentifier.PROPERTY_LIST)) {
+            return ServedObject.propertyList(properties()); // the model knows its own properties only
+        }
+        if (isWritable(p)) {
+            return timeMaster.read(p);
+        }
+        return added.contains(p) ? added.value(p) : TIME.contains(p) ? time(p) : model.read(p);
+    }
+
+    /** The clock that the schedules and the logs follow, as a client sees it. */
+    private BACnetValue time(PropertyIdentifier p) {
+        if (p.equals(PropertyIdentifier.LOCAL_DATE)) {
+            return ServerValues.date(clock.get());
+        } else if (p.equals(PropertyIdentifier.LOCAL_TIME)) {
+            return ServerValues.time(clock.get());
+        }
+        Instant now = config.clock().instant();
+        ZoneRules rules = config.clock().getZone().getRules();
+        return p.equals(PropertyIdentifier.UTC_OFFSET)
+                // in minutes, positive to the west of UTC, without the daylight saving time
+                ? new BACnetValue.Signed(-rules.getStandardOffset(now).getTotalSeconds() / 60)
+                : new BACnetValue.Bool(rules.isDaylightSavings(now));
     }
 }

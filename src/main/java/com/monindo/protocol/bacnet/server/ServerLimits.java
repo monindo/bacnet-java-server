@@ -43,6 +43,12 @@ public final class ServerLimits {
     private final int maxConcurrentRequests;
     private final Duration stateCommitTimeout;
     private final Duration maxWriteHandlerTime;
+    private final int maxRecipientsPerClass;
+    private final int maxPendingNotifications;
+    private final int maxNotificationsPerSecond;
+    private final int maxScheduleEntries;
+    private final int maxScheduleTargets;
+    private final int maxLogMembers;
 
     private ServerLimits(Builder b) {
         this.maxObjects = b.maxObjects;
@@ -71,6 +77,12 @@ public final class ServerLimits {
         this.maxConcurrentRequests = b.maxConcurrentRequests;
         this.stateCommitTimeout = b.stateCommitTimeout;
         this.maxWriteHandlerTime = b.maxWriteHandlerTime;
+        this.maxRecipientsPerClass = b.maxRecipientsPerClass;
+        this.maxPendingNotifications = b.maxPendingNotifications;
+        this.maxNotificationsPerSecond = b.maxNotificationsPerSecond;
+        this.maxScheduleEntries = b.maxScheduleEntries;
+        this.maxScheduleTargets = b.maxScheduleTargets;
+        this.maxLogMembers = b.maxLogMembers;
     }
 
     /**
@@ -302,7 +314,7 @@ public final class ServerLimits {
     }
 
     /**
-     * The largest buffer of a Trend Log, in records: the largest {@link LocalObject.Builder#bufferSize(int)} that the
+     * The largest buffer of a log object, in records: the largest {@link LocalObject.Builder#bufferSize(int)} that the
      * server accepts.
      *
      * @return 1 to 1000000; default 10000
@@ -313,7 +325,7 @@ public final class ServerLimits {
 
     /**
      * The shortest Log_Interval of a polled Trend Log, in seconds. The server cannot poll faster than its tick of one
-     * second, and each polled log costs one read of a local property in each interval.
+     * second, and each polled log costs one read of each of its properties in each interval.
      *
      * @return 1 to 86400; default 1
      */
@@ -341,6 +353,70 @@ public final class ServerLimits {
      */
     public Duration maxWriteHandlerTime() {
         return maxWriteHandlerTime;
+    }
+
+    /**
+     * The largest number of recipients in the Recipient_List of one Notification Class object. The same number bounds
+     * each of the two recipient lists of a Notification Forwarder object, and each of the two lists of a
+     * {@link TimeMaster}.
+     *
+     * @return 1 to 1000; default 32
+     */
+    public int maxRecipientsPerClass() {
+        return maxRecipientsPerClass;
+    }
+
+    /**
+     * The largest number of event notifications that wait to be sent, for all recipients. Above it, the server drops the
+     * oldest one. The notifications that a Notification Forwarder passes on for other devices have a separate bound of
+     * the same size.
+     *
+     * @return 1 to 100000; default 1000
+     */
+    public int maxPendingNotifications() {
+        return maxPendingNotifications;
+    }
+
+    /**
+     * The largest number of event notifications that the server sends each second to one recipient. Above it, the
+     * notifications wait.
+     *
+     * @return 1 to 10000; default 20
+     */
+    public int maxNotificationsPerSecond() {
+        return maxNotificationsPerSecond;
+    }
+
+    /**
+     * The largest size of one schedule: the time values and the special events of a Schedule object together, or the
+     * entries in the Date_List of a Calendar object. A larger write is refused with
+     * resources/no-space-to-write-property.
+     *
+     * @return 7 to 100000; default 1000
+     */
+    public int maxScheduleEntries() {
+        return maxScheduleEntries;
+    }
+
+    /**
+     * The largest number of members in the List_Of_Object_Property_References of one Schedule object. A longer list is
+     * refused with resources/no-space-to-write-property.
+     *
+     * @return 1 to 1000; default 32
+     */
+    public int maxScheduleTargets() {
+        return maxScheduleTargets;
+    }
+
+    /**
+     * The largest number of members of one Trend Log Multiple object. A longer list is refused with
+     * resources/no-space-to-write-property. With {@link #maxLogBufferSize()} it bounds the memory of a log: each record
+     * holds one entry for each member.
+     *
+     * @return 1 to 1000; default 32
+     */
+    public int maxLogMembers() {
+        return maxLogMembers;
     }
 
     /** The builder of {@link ServerLimits}; it starts from the defaults. Each method checks its argument. */
@@ -371,6 +447,12 @@ public final class ServerLimits {
         private int maxConcurrentRequests = 4;
         private Duration stateCommitTimeout = Duration.ofSeconds(2);
         private Duration maxWriteHandlerTime = Duration.ofSeconds(2);
+        private int maxRecipientsPerClass = 32;
+        private int maxPendingNotifications = 1_000;
+        private int maxNotificationsPerSecond = 20;
+        private int maxScheduleEntries = 1_000;
+        private int maxScheduleTargets = 32;
+        private int maxLogMembers = 32;
 
         private Builder() {
         }
@@ -650,7 +732,7 @@ public final class ServerLimits {
         }
 
         /**
-         * Sets the largest buffer of a Trend Log, in records: the largest {@link LocalObject.Builder#bufferSize(int)}
+         * Sets the largest buffer of a log object, in records: the largest {@link LocalObject.Builder#bufferSize(int)}
          * that the server accepts. Default 10000.
          *
          * @param records 1 to 1000000
@@ -664,7 +746,7 @@ public final class ServerLimits {
 
         /**
          * Sets the shortest Log_Interval of a polled Trend Log, in seconds. The server cannot poll faster than its tick
-         * of one second, and each polled log costs one read of a local property in each interval. Default 1.
+         * of one second, and each polled log costs one read of each of its properties in each interval. Default 1.
          *
          * @param seconds 1 to 86400
          * @return this builder
@@ -727,6 +809,85 @@ public final class ServerLimits {
          */
         public ServerLimits build() {
             return new ServerLimits(this);
+        }
+
+        /**
+         * Sets the largest number of recipients in the Recipient_List of one Notification Class object, in each of the
+         * two recipient lists of a Notification Forwarder object, and in each of the two lists of a {@link TimeMaster}.
+         * Default 32.
+         *
+         * @param n 1 to 1000
+         * @return this builder
+         * @throws IllegalArgumentException if {@code n} is out of range
+         */
+        public Builder maxRecipientsPerClass(int n) {
+            this.maxRecipientsPerClass = range(n, 1, 1_000, "recipients per class");
+            return this;
+        }
+
+        /**
+         * Sets the largest number of event notifications that wait to be sent, for all recipients. Above it, the server drops the
+         * oldest one. The notifications that a Notification Forwarder passes on for other devices have a separate
+         * bound of the same size. Default 1000.
+         *
+         * @param n 1 to 100000
+         * @return this builder
+         * @throws IllegalArgumentException if {@code n} is out of range
+         */
+        public Builder maxPendingNotifications(int n) {
+            this.maxPendingNotifications = range(n, 1, 100_000, "pending notifications");
+            return this;
+        }
+
+        /**
+         * Sets the largest number of event notifications that the server sends each second to one recipient. Above it, the
+         * notifications wait. Default 20.
+         *
+         * @param n 1 to 10000
+         * @return this builder
+         * @throws IllegalArgumentException if {@code n} is out of range
+         */
+        public Builder maxNotificationsPerSecond(int n) {
+            this.maxNotificationsPerSecond = range(n, 1, 10_000, "notifications per second");
+            return this;
+        }
+
+        /**
+         * Sets the largest size of one schedule: the time values and the special events of a Schedule object together,
+         * or the entries in the Date_List of a Calendar object. Default 1000.
+         *
+         * @param n 7 to 100000
+         * @return this builder
+         * @throws IllegalArgumentException if {@code n} is out of range
+         */
+        public Builder maxScheduleEntries(int n) {
+            this.maxScheduleEntries = range(n, 7, 100_000, "schedule entries");
+            return this;
+        }
+
+        /**
+         * Sets the largest number of members in the List_Of_Object_Property_References of one Schedule object. Default
+         * 32.
+         *
+         * @param n 1 to 1000
+         * @return this builder
+         * @throws IllegalArgumentException if {@code n} is out of range
+         */
+        public Builder maxScheduleTargets(int n) {
+            this.maxScheduleTargets = range(n, 1, 1_000, "schedule targets");
+            return this;
+        }
+
+        /**
+         * Sets the largest number of members of one Trend Log Multiple object. Default 32.
+         *
+         * @param n 1 to 1000
+         * @return this builder
+         * @throws IllegalArgumentException if {@code n} is out of range
+         */
+        public Builder maxLogMembers(int n) {
+            this.maxLogMembers = range(n, 1, 1_000, "log members");
+            return this;
         }
 
         private static int range(int value, int min, int max, String what) {

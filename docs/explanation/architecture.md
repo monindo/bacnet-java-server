@@ -16,7 +16,9 @@ application ──► BACnetServer (API: objects, local commands, WritePolicy, w
                    │                  RequestScheduler (bounded queue, request workers)
                    │                  ObjectDatabase (the objects and one lock) ── files, Trend Logs, events,
                    │                  object creation, Network Port
-                   │                  CovEngine, SegmentSender, ResponseCache      .server.internal  internal
+                   │                  CovEngine, EventDistributor, ScheduledWriter, LogReader, TimeSynchronizer,
+                   │                  SegmentSender,
+                   │                  ResponseCache                              .server.internal  internal
                    ▼
                bacnet-java-common: request decoders and ACK encoders per service family, codecs, transport, TSM
 ```
@@ -38,7 +40,7 @@ application ──► BACnetServer (API: objects, local commands, WritePolicy, w
   handler (on the callback executor), comes after the ACK. CreateObject, DeleteObject, AtomicWriteFile and
   AcknowledgeAlarm: their policy first (only the Device object's DeleteObject is refused before it), then the object database, then the audit event and the listener. ReadRange, AtomicReadFile and
   GetEventInformation are cut to the requester's answer budget (its max-APDU × the segments both sides accept);
-  GetAlarmSummary and GetEnrollmentSummary are built from the event states the application set or the out-of-range
+  GetAlarmSummary and GetEnrollmentSummary are built from the event states that the application set or an event
   algorithm computed. Any other service: Reject. `DecodeException`: Reject with its reason.
 - **Communication state** (DeviceCommunicationControl): a volatile state read by the receive thread (DISABLED: drop
   everything but DCC and ReinitializeDevice, BVLC NAKs included) and by the initiation paths (COV notifications,
@@ -53,7 +55,26 @@ application ──► BACnetServer (API: objects, local commands, WritePolicy, w
 - **COV**: `ObjectDatabase` reports changes outside its lock; `CovEngine` compares with the COV increment (REAL) or
   any change, and with Status_Flags, then sends unconfirmed notifications or confirmed ones through the
   `TransactionManager`. A sweeper (1 s) expires subscriptions.
-
+- **Alarms**: each object with event reporting has a state machine, with an event algorithm or the state that the
+  application sets. A change of value or the one-second tick runs it under the database lock, and it records each
+  transition. After the lock is released, `EventDistributor` reads the recipients of the Notification Class and queues
+  the notifications. A request that fails or is refused records nothing. Each recipient has its own queue, with one
+  confirmed notification in flight, so a silent recipient does not delay the others.
+- **Received events**: an event notification from another device goes to the Event Logs and the Notification Forwarders
+  under the database lock. The answer does not wait for the recipients of the forwarder. The forwarder keeps the received octets and replaces
+  the process identifier, so nothing is lost in a translation. Forwarded notifications use other queues than the alarms
+  of the server.
+- **Schedules**: the one-second tick calculates each Schedule and Calendar from the clock, never from the time that went by, so a
+  jump of the clock or a change of daylight saving time needs no special case. The writes to members of the same server occur
+  under the database lock. `ScheduledWriter` sends the writes to other devices after the lock is released, a limited number at
+  a time, and no write holds a request worker. A write of a member list asks the write policy about each new member.
+- **Trend logs**: the one-second tick samples the polled logs. A write of Trigger samples a triggered log in the same request.
+  A change of an object adds a record to the logs of its changes, after the lock of the change is released. The server
+  reads its own objects under the database lock. `LogReader` reads the members on other devices without it: a log has one sample
+  under way, and the record is added when each member has a value or an error, after 5 seconds at most.
+- **Time master**: the one-second tick looks if a message is due, from the clock for an aligned interval, else from the time that
+  went by. `TimeSynchronizer` sends to each recipient whose address is known, and asks for the others with Who-Is. The time is
+  read when a message leaves, so the search does not make it old. No request worker waits.
 
 Only `com.monindo.protocol.bacnet.server` is exported by `module-info.java`; the module requires the common module
 transitively. `ModuleDescriptorTest` fails the build if another package is exported or opened, or if the module

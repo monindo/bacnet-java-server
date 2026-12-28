@@ -6,6 +6,8 @@ import com.monindo.protocol.bacnet.AlarmSummary;
 import com.monindo.protocol.bacnet.BACnetValue;
 import com.monindo.protocol.bacnet.EnrollmentFilter;
 import com.monindo.protocol.bacnet.EnrollmentSummary;
+import com.monindo.protocol.bacnet.ErrorClass;
+import com.monindo.protocol.bacnet.ErrorCode;
 import com.monindo.protocol.bacnet.EventInformation;
 import com.monindo.protocol.bacnet.EventState;
 import com.monindo.protocol.bacnet.EventSummary;
@@ -17,16 +19,22 @@ import com.monindo.protocol.bacnet.ReadRangeResult;
 import com.monindo.protocol.bacnet.codec.ByteWriter;
 import com.monindo.protocol.bacnet.codec.ValueCodec;
 import com.monindo.protocol.bacnet.BACnetError;
+import com.monindo.protocol.bacnet.type.LogData;
 import com.monindo.protocol.bacnet.type.LogDatum;
+import com.monindo.protocol.bacnet.type.LogMultipleDatum;
+import com.monindo.protocol.bacnet.type.LogMultipleRecord;
 import com.monindo.protocol.bacnet.type.LogStatus;
 import com.monindo.protocol.bacnet.type.StatusFlags;
+import com.monindo.protocol.bacnet.type.Address;
+import com.monindo.protocol.bacnet.type.Recipient;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
- * The answers of ReadRange (on a Trend Log's Log_Buffer), GetEventInformation, GetAlarmSummary and
+ * The answers of ReadRange (on the Log_Buffer of a Trend Log or an Event Log), GetEventInformation, GetAlarmSummary and
  * GetEnrollmentSummary, built from the object database's state. ReadRange and GetEventInformation are trimmed to the
  * octets the requester can receive (its max-APDU and accepted segments): the items that do not fit are left out and
  * more-items or more-events is set, so the requester asks for the rest. At least one item is kept when any is
@@ -45,11 +53,18 @@ final class EventAndLogAnswers {
 
     /**
      * The fields of a BACnetLogRecord: {@code [0] timestamp}, {@code [1] log-datum} and the optional
-     * {@code [2] status-flags} of the logged object.
+     * {@code [2] status-flags} of the logged object. A Trend Log Multiple has a BACnetLogMultipleRecord:
+     * {@code [0] timestamp} and {@code [1] log-data}. A log status has the same octets in both.
      */
     static List<BACnetValue> logRecord(TrendLogObject.LogRecord r) {
+        if (r.kind() == TrendLogObject.Kind.MEMBERS) {
+            return ((BACnetValue.ValueList) LogMultipleRecord.TYPE.encode(new LogMultipleRecord(
+                    ServerValues.dateTimeOf(r.time()), new LogData.OfLogData(((BACnetValue.ValueList) r.datum())
+                            .values().stream().map(EventAndLogAnswers::memberDatum).toList())))).values();
+        }
         LogDatum datum = switch (r.kind()) {
             case STATUS -> new LogDatum.OfLogStatus(logStatus((BACnetValue.BitString) r.datum()));
+            case MEMBERS -> throw new IllegalStateException("encoded above");
             case FAILURE -> new LogDatum.OfFailure(new BACnetError(r.errorClass(), r.errorCode()));
             case DATA -> switch (r.datum()) {
                 case BACnetValue.Bool b -> new LogDatum.OfBooleanValue(b.value());
@@ -66,6 +81,22 @@ final class EventAndLogAnswers {
                         Optional.ofNullable(r.statusFlags()).map(EventAndLogAnswers::statusFlags)))).values();
     }
 
+    /** The entry of one member in a record of a Trend Log Multiple. */
+    private static LogMultipleDatum memberDatum(BACnetValue entry) {
+        return switch (entry) {
+            case BACnetValue.Bool b -> new LogMultipleDatum.OfBooleanValue(b.value());
+            case BACnetValue.Real f -> new LogMultipleDatum.OfRealValue(f.value());
+            case BACnetValue.Enumerated e -> new LogMultipleDatum.OfEnumeratedValue(e.value());
+            case BACnetValue.Unsigned u -> new LogMultipleDatum.OfUnsignedValue(u.value());
+            case BACnetValue.Signed s -> new LogMultipleDatum.OfIntegerValue(s.value());
+            case BACnetValue.BitString bits -> new LogMultipleDatum.OfBitstringValue(bits);
+            case BACnetValue.Constructed error -> new LogMultipleDatum.OfFailure(new BACnetError(
+                    ErrorClass.of(((BACnetValue.Enumerated) error.values().get(0)).value()),
+                    ErrorCode.of(((BACnetValue.Enumerated) error.values().get(1)).value())));
+            default -> new LogMultipleDatum.OfNullValue(); // the only other datum a log accepts
+        };
+    }
+
     private static LogStatus logStatus(BACnetValue.BitString bits) {
         return new LogStatus(bits.get(0), bits.get(1), bits.get(2));
     }
@@ -79,8 +110,8 @@ final class EventAndLogAnswers {
      * list) keeps the oldest records selected; reading backwards keeps the newest, those next to the reference.
      */
     static ReadRangeResult readRange(ObjectIdentifier object, PropertyReference property,
-                                     TrendLogObject.Selection selection, int budget) {
-        List<TrendLogObject.LogRecord> records = selection.records();
+                                     RecordBuffer.Selection<? extends RecordBuffer.Entry> selection, int budget) {
+        List<? extends RecordBuffer.Entry> records = selection.records();
         int n = records.size();
         if (n == 0) {
             return new ReadRangeResult(object, property, false, false, false, 0, List.of(), OptionalLong.empty());
@@ -88,23 +119,23 @@ final class EventAndLogAnswers {
         ReadRangeResult empty = new ReadRangeResult(object, property, false, false, false, 0, List.of(),
                 OptionalLong.empty());
         int used = RangeCodec.encodeReadRangeAck(empty, SIZE_CAPACITY).length + READ_RANGE_MARGIN;
-        List<List<BACnetValue>> items = new ArrayList<>(n);
-        for (TrendLogObject.LogRecord r : records) {
-            items.add(logRecord(r));
-        }
-        int kept = 0;
+        List<List<BACnetValue>> items = new ArrayList<>(); // only as many as the answer can hold
         for (int i = 0; i < n; i++) {
-            List<BACnetValue> item = items.get(selection.backwards() ? n - 1 - i : i);
+            List<BACnetValue> item = records.get(selection.backwards() ? n - 1 - i : i).encoded();
             int size = encodedSize(item);
-            if (kept > 0 && used + size > budget) {
+            if (!items.isEmpty() && used + size > budget) {
                 break;
             }
             used += size;
-            kept++;
+            items.add(item);
+        }
+        int kept = items.size();
+        if (selection.backwards()) {
+            Collections.reverse(items);
         }
         int from = selection.backwards() ? n - kept : 0;
         List<BACnetValue> data = new ArrayList<>();
-        for (List<BACnetValue> item : items.subList(from, from + kept)) {
+        for (List<BACnetValue> item : items) {
             data.addAll(item);
         }
         int firstIndex = selection.firstIndex() + from;
@@ -181,15 +212,12 @@ final class EventAndLogAnswers {
     }
 
     /**
-     * GetEnrollmentSummary: the objects with event reporting that pass every filter given. The server has no
-     * Notification Class objects and so no recipient lists: a recipient filter matches nothing. The priority of an
-     * enrollment is the one of the transition to its current state.
+     * GetEnrollmentSummary: the objects with event reporting that pass every filter given. A recipient
+     * filter compares the recipient and the process identifier with the destinations of the Notification Class of the
+     * object. The priority of an enrollment is the one of the transition to its current state.
      */
     static List<EnrollmentSummary> enrollmentSummary(List<ObjectDatabase.EventView> views, EnrollmentFilter f) {
         List<EnrollmentSummary> out = new ArrayList<>();
-        if (f.recipient() != null) {
-            return out;
-        }
         for (ObjectDatabase.EventView v : views) {
             boolean allAcked = v.acked().equals(EventTransitions.ALL);
             boolean ackOk = switch (f.acknowledgment()) {
@@ -197,8 +225,8 @@ final class EventAndLogAnswers {
                 case ACKED -> allAcked;
                 case NOT_ACKED -> !allAcked;
             };
-            int priority = v.reporting().priorities().get(PointObject.transition(v.state())).intValue();
-            if (!ackOk || !stateMatches(f.eventState(), v.state())
+            int priority = v.reporting().priorities().get(EventStateMachine.transition(v.state())).intValue();
+            if (!ackOk || !notifies(v, f.recipient()) || !stateMatches(f.eventState(), v.state())
                     || (f.eventType() != null && !f.eventType().equals(v.reporting().eventType()))
                     || (f.priority() != null && (priority < f.priority().min() || priority > f.priority().max()))
                     || (f.notificationClass().isPresent()
@@ -209,6 +237,19 @@ final class EventAndLogAnswers {
                     OptionalLong.of(v.reporting().notificationClass())));
         }
         return out;
+    }
+
+    /** Whether the object notifies {@code wanted}, or {@code wanted} is {@code null}. */
+    private static boolean notifies(ObjectDatabase.EventView v, EnrollmentFilter.RecipientProcess wanted) {
+        if (wanted == null) {
+            return true;
+        }
+        Recipient recipient = switch (wanted.recipient()) {
+            case EnrollmentFilter.Recipient.Device d -> new Recipient.OfDevice(d.device());
+            case EnrollmentFilter.Recipient.Address a -> new Recipient.OfAddress(new Address(a.network(), a.mac()));
+        };
+        return v.recipients().stream().anyMatch(d -> d.processIdentifier() == wanted.processId()
+                && d.recipient().equals(recipient));
     }
 
     private static boolean stateMatches(EnrollmentFilter.EventStateFilter filter, EventState state) {

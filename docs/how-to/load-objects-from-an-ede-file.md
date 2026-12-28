@@ -113,8 +113,9 @@ EdeImportOptions alarms = EdeImportOptions.DEFAULT.withEventPriority(100);
 ```
 
 An analog row with hi-limit, low-limit and notification-class then gets the out-of-range algorithm and alarm
-reporting, at this priority. The server shows the alarm in Event_State and in the alarm summaries. It sends no event
-notification. Without this option, the import ignores these three columns and reports them.
+reporting, at this priority. The server shows the alarm in Event_State and in the alarm summaries. To send
+notifications, add the Notification Class objects of the set: see
+[Send alarm notifications](send-alarm-notifications.md). Without this option, the import ignores these three columns and reports them.
 
 ## Allow writes
 

@@ -6,7 +6,8 @@ package com.monindo.protocol.bacnet.server;
  * @param datagramsReceived       datagrams received
  * @param datagramsSent           datagrams sent
  * @param datagramsDropped        datagrams dropped (malformed, wrong length, own broadcast, peer filter, rate limit,
- *                                communication disabled, discarded by the router of a gateway node)
+ *                                communication disabled, a confirmed request received in a broadcast, discarded by
+ *                                the router of a gateway node)
  * @param requestsServed          confirmed requests answered (ACK, Error, Reject or Abort)
  * @param requestsRejected        confirmed requests answered with Reject or Abort
  * @param requestsDropped         confirmed requests dropped by the queue bound or the request rate limit
@@ -35,6 +36,18 @@ package com.monindo.protocol.bacnet.server;
  * @param alarmAcknowledgementsDenied   AcknowledgeAlarm requests refused by the alarm-acknowledgement policy
  * @param stateStoreFailures      {@link StateStore} commits that failed or exceeded
  *                                {@link ServerLimits#stateCommitTimeout()}, and stored states skipped at start
+ * @param eventNotificationsSent    event notifications and acknowledgement notifications sent, one for each recipient
+ * @param eventNotificationsFailed  confirmed event notifications that a recipient refused or did not acknowledge after
+ *                                  the retries
+ * @param eventNotificationsDropped event notifications not sent: the address of the recipient was not found, too many
+ *                                  notifications waited, or DeviceCommunicationControl disabled initiation
+ * @param scheduledWrites           values that a Schedule object wrote to a member, on this server or on another device
+ * @param scheduledWritesFailed     failures of a Schedule object to write a member. The same failure of the same member
+ *                                  counts again only after a success
+ * @param timeSynchronizationsSent   TimeSynchronization and UTCTimeSynchronization sent as {@link TimeMaster}, one for each
+ *                                  recipient
+ * @param timeSynchronizationsFailed time synchronizations not sent: the address of the recipient was not found or is an
+ *                                  address of the server itself, or DeviceCommunicationControl disabled initiation
  */
 public record ServerStatistics(long datagramsReceived, long datagramsSent, long datagramsDropped, long requestsServed,
                                long requestsRejected, long requestsDropped, long duplicateRequests,
@@ -44,5 +57,9 @@ public record ServerStatistics(long datagramsReceived, long datagramsSent, long 
                                long deviceControlAccepted, long deviceControlDenied, long timeSynchronizations,
                                long objectManagementAccepted, long objectManagementDenied, long fileWritesAccepted,
                                long fileWritesDenied, long alarmAcknowledgementsAccepted,
-                               long alarmAcknowledgementsDenied, long stateStoreFailures) {
+                               long alarmAcknowledgementsDenied, long stateStoreFailures,
+                               long eventNotificationsSent, long eventNotificationsFailed,
+                               long eventNotificationsDropped, long scheduledWrites,
+                               long scheduledWritesFailed, long timeSynchronizationsSent,
+                               long timeSynchronizationsFailed) {
 }

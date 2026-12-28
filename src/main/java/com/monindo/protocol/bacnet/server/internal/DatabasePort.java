@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Optional;
 import java.util.List;
@@ -148,7 +147,7 @@ final class DatabasePort {
     }
 
     private long clockMillis() {
-        return db.clock.get().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        return db.clock.get().atZone(db.zone()).toInstant().toEpochMilli();
     }
 
     /**

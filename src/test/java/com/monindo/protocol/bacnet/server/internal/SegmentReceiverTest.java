@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.apdu.Apdu;
+import com.monindo.protocol.bacnet.kb.Requirement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,11 +20,13 @@ class SegmentReceiverTest {
     private static final BACnetAddress PEER = BACnetAddress.link(new byte[] {1});
 
     private final List<Runnable> timers = new ArrayList<>();
+    private final List<Long> delaysMillis = new ArrayList<>();
     private final List<String> aborts = new ArrayList<>();
     private final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1) {
         @Override
         public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
             timers.add(command);
+            delaysMillis.add(unit.toMillis(delay));
             return super.schedule(() -> { }, 1, TimeUnit.DAYS);
         }
     };
@@ -46,6 +49,19 @@ class SegmentReceiverTest {
 
     private static Apdu.ConfirmedRequest segment(int sequence, boolean more) {
         return new Apdu.ConfirmedRequest(true, more, true, 4, 5, 9, sequence, 4, 15, new byte[] {(byte) sequence});
+    }
+
+    @Test
+    @Requirement("REQ-SEG-009")
+    void theNextSegmentIsAwaitedForFourSegmentTimeouts() {
+        assertThat(receiver.receive(PEER, segment(0, true))).isNull();
+        assertThat(receiver.receive(PEER, segment(1, true))).isNull();
+        // The segment timeout is 2 s. Each segment in order starts the wait again.
+        assertThat(delaysMillis).containsExactly(8000L, 8000L);
+        // A segment that is discarded does not: a gap, then a segment that the request already has.
+        assertThat(receiver.receive(PEER, segment(3, true))).isNull();
+        assertThat(receiver.receive(PEER, segment(1, true))).isNull();
+        assertThat(delaysMillis).hasSize(2);
     }
 
     @Test

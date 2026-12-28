@@ -3,6 +3,53 @@
 The changes in each released version of this library, the most recent first. Each version also has a release page on
 GitHub, with how to get the files and how to verify them.
 
+## 0.2.1 - 2026-12-28
+
+- Alarms: with a Notification Class object, the server sends event and acknowledgement notifications to its recipients.
+  Without this object, it sends nothing, as before.
+- Alarms: new Event Enrollment, Alert Enrollment, Event Log and Notification Forwarder objects. The guides are
+  `send-alarm-notifications.md` and `collect-events-from-other-devices.md` in `docs/how-to/`.
+- Alarms: new algorithms `changeOfState` and `commandFailure`, and a separate delay for the return to normal with
+  `timeDelayNormal`.
+- Alarms: `setReliability` with a fault now moves an object with event reporting to the state `fault`. `setEventState`
+  now also notifies the recipients of the Notification Class.
+- Schedules: new Schedule and Calendar objects. The server calculates the value and writes it to the members of the
+  schedule. The guide is `docs/how-to/run-schedules.md`.
+- The Device object now gives the local date, the local time, the UTC offset and the daylight saving status. The `clock`
+  option gives another clock to the server.
+- Trend logs: new Trend Log Multiple objects, and logs that record each change of a value. The guide is
+  `docs/how-to/record-trends.md`.
+- Time: with `timeMaster`, the server sends the time to other devices. This is off by default. The guide is
+  `docs/how-to/send-the-time.md`.
+- The state store now also keeps recipients, event states, schedules, calendars, time settings and the newest log
+  records. Version 0.2.0 cannot read these new states.
+- A client can now make a file shorter: it writes File_Size. Both the `WritePolicy` and the `FileWritePolicy` must permit
+  it.
+- The `WriteHandler` is now also asked for writes to the Device object. Before, it was not.
+- Breaking: the record `ServerStatistics` has seven new components, for notifications, scheduled writes and time
+  messages. Code that calls its constructor or uses a record pattern must change.
+- Breaking: the interface `BACnetServer` has new methods. This matters only to code that implements it, for example a
+  test double.
+- Breaking, with bacnet-common 0.2.1: a record of a Trend Log Multiple has one entry for each member, in
+  `LogData.OfLogData.values()`.
+- Security: a client can change nothing of the new objects by default. A policy that you already installed can also cover
+  their properties and the recipient lists: check it.
+- Security: broadcast recipients, schedule members on other devices and log members on other devices are refused to
+  clients by default. Three new `allow…` options permit them.
+- Security: a client that adds a member to a schedule also needs the permission to write this member.
+- Security: a confirmed request that arrives in a broadcast now gets no answer, and is not executed. The statistics count
+  it.
+- Security: a Segment-ACK that acknowledges nothing new no longer makes the server send its segments again. Before, a
+  forged address could direct much traffic to another host.
+- Security: new limits bound the recipients of a class, the waiting notifications, the notifications in a second, and the
+  size of schedules and logs.
+- The server now waits four segment timeouts for the next segment of a request, whatever the number of retries. With the
+  default settings, this is 12 seconds, as before.
+- The server discards a segment that it already has in the current window. Before, it answered each one with a negative
+  Segment-ACK.
+- The compatibility page now also covers alarms, schedules, trend logs and the time.
+- The issue form now takes anomaly reports only. Send a report of `bacnet probe` by e-mail to dev@monindo.com.
+
 ## 0.2.0 - 2026-12-24
 
 - Security: the BACnet/SC hub continues to accept nodes after a peer filter or a thread factory throws. A filter that

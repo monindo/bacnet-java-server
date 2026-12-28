@@ -69,7 +69,8 @@ public record EdeImportOptions(boolean strict, int maxDevices, int maxObjectsPer
 
     /**
      * These options with alarms: an analog row with hi-limit, low-limit and notification-class gets the out-of-range
-     * algorithm and alarm reporting, at this priority.
+     * algorithm and alarm reporting, at this priority. To send notifications, the server also needs the
+     * {@linkplain LocalObject#notificationClass Notification Class object} of the number in the set.
      *
      * @param priority the priority of every transition, 0 to 255 (0 is the highest)
      * @return the new options

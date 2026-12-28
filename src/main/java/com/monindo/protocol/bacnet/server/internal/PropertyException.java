@@ -47,4 +47,11 @@ final class PropertyException extends Exception {
     static PropertyException valueOutOfRange() {
         return new PropertyException(ErrorClass.PROPERTY, ErrorCode.VALUE_OUT_OF_RANGE);
     }
+
+    /** Refuses a schedule or a calendar with a problem; {@code null} is none. */
+    static void check(ScheduleRules.Problem problem) throws PropertyException {
+        if (problem != null) {
+            throw new PropertyException(ErrorClass.PROPERTY, problem.code());
+        }
+    }
 }

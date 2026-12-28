@@ -12,6 +12,9 @@ import com.monindo.protocol.bacnet.PropertyIdentifier;
 import com.monindo.protocol.bacnet.kb.Kb;
 import com.monindo.protocol.bacnet.kb.Requirement;
 import com.monindo.protocol.bacnet.server.LocalObject;
+import com.monindo.protocol.bacnet.type.EventParameter;
+import com.monindo.protocol.bacnet.type.FaultParameter;
+import com.monindo.protocol.bacnet.type.OutOfRangeParameter;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -105,6 +108,60 @@ class KbObjectModelTest {
     }
 
     @Test
+    @Requirement({"REQ-OBJ-TL-004", "REQ-OBJ-TL-006", "REQ-OBJ-TL-007"})
+    void logsOfChangesAndOfSeveralMembersMatchTheModel() {
+        TrendLogObject changes = new TrendLogObject(LocalObject.trendLog(1, "changes")
+                .logDeviceObjectProperty(AV1, PropertyIdentifier.PRESENT_VALUE).logChanges(1f).build());
+        assertAligned("trend-log", changes.properties());
+        assertThat(names(changes.properties())).contains("client-cov-increment")
+                .doesNotContain("trigger", "log-interval");
+        for (LocalObject.Builder b : List.of(LocalObject.trendLogMultiple(1, "triggered"),
+                LocalObject.trendLogMultiple(2, "polled").description("d")
+                        .logMember(AV1, PropertyIdentifier.PRESENT_VALUE).logInterval(Duration.ofSeconds(30)))) {
+            TrendLogObject t = new TrendLogObject(b.build());
+            assertAligned("trend-log-multiple", t.properties());
+            for (String w : writable(model("trend-log-multiple"))) {
+                assertThat(t.isWritable(PropertyIdentifier.byName(w).orElseThrow())).as(w).isTrue();
+            }
+        }
+    }
+
+    @Test
+    @Requirement({"REQ-TS-002", "REQ-TS-003"})
+    void theTimeMasterMatchesTheModelOfTheDevice() {
+        com.monindo.protocol.bacnet.server.BACnetServer.Builder b = com.monindo.protocol.bacnet.server.BACnetServer.builder()
+                .device(1, "d").vendor(999, "v").bindAddress(java.net.InetAddress.getLoopbackAddress()).port(0);
+        for (boolean master : new boolean[] {false, true}) {
+            if (master) {
+                b.timeMaster(com.monindo.protocol.bacnet.server.TimeMaster.builder().build());
+            }
+            try (com.monindo.protocol.bacnet.server.BACnetServer server = b.build()) {
+                List<PropertyIdentifier> served = ((DefaultBACnetServer) server).database().device.properties();
+                assertAligned("device", served);
+                if (master) {
+                    assertThat(served).containsAll(TimeMasterSettings.PROPERTIES);
+                } else {
+                    assertThat(served).doesNotContainAnyElementsOf(TimeMasterSettings.PROPERTIES);
+                }
+            }
+        }
+    }
+
+    @Test
+    @Requirement({"REQ-SCH-002", "REQ-SCH-009"})
+    void schedulesAndCalendarsMatchTheModel() {
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        assertAligned("calendar", new CalendarObject(LocalObject.calendar(1, "c").description("d").build(), 100, now)
+                .properties());
+        ScheduleObject.Rules rules = new ScheduleObject.Rules(ObjectIdentifier.of(ObjectType.DEVICE, 1), 100, 10,
+                false);
+        for (LocalObject.Builder b : List.of(LocalObject.schedule(1, "s"),
+                LocalObject.schedule(2, "t").description("d").writeEveryScheduledAction(true))) {
+            assertAligned("schedule", new ScheduleObject(b.build(), rules, id -> null, now).properties());
+        }
+    }
+
+    @Test
     @Requirement({"REQ-OBJ-FILE", "REQ-FILE-004"})
     void filesMatchTheModelAndArchiveIsWritable() {
         FileObject f = new FileObject(LocalObject.file(1, "f").description("d").build(), 100,
@@ -159,5 +216,54 @@ class KbObjectModelTest {
         assertThat(f.read(PropertyIdentifier.ARCHIVE)).isEqualTo(new BACnetValue.Bool(true));
         assertThatThrownBy(() -> f.writeArchive(new BACnetValue.Unsigned(1))).isInstanceOf(PropertyException.class);
         assertThat(f.isWritable(PropertyIdentifier.READ_ONLY)).isFalse();
+    }
+
+    @Test
+    @Requirement("REQ-OBJ-NC-001")
+    void notificationClassesMatchTheModel() {
+        NotificationClassObject c = new NotificationClassObject(LocalObject.notificationClass(1, "c")
+                .description("d").build(), (r, confirmed, forwarder) -> null, 32);
+        assertAligned("notification-class", c.properties());
+        for (String w : writable(model("notification-class"))) {
+            assertThat(NotificationClassObject.isWritable(PropertyIdentifier.byName(w).orElseThrow())).as(w).isTrue();
+        }
+    }
+
+    @Test
+    @Requirement("REQ-OBJ-EE-001")
+    void eventEnrollmentsMatchTheModel() {
+        EventEnrollmentObject e = new EventEnrollmentObject(LocalObject.eventEnrollment(1, "e").description("d")
+                .eventReporting(LocalObject.EventReporting.alarm(1, EventType.OUT_OF_RANGE, 100))
+                .monitors(ObjectIdentifier.of(ObjectType.ANALOG_VALUE, 1), PropertyIdentifier.PRESENT_VALUE)
+                .eventParameters(new EventParameter.OfOutOfRange(new OutOfRangeParameter(0, 1f, 2f, 0f)))
+                .faultParameters(new FaultParameter.OfNone()).timeDelayNormal(1).build(),
+                ObjectIdentifier.of(ObjectType.DEVICE, 1), id -> {
+                    throw PropertyException.unknownProperty();
+                }, n -> null);
+        assertAligned("event-enrollment", e.properties());
+        for (String w : writable(model("event-enrollment"))) {
+            assertThat(e.isWritable(PropertyIdentifier.byName(w).orElseThrow())).as(w).isTrue();
+        }
+    }
+
+    @Test
+    @Requirement({"REQ-OBJ-EL-001", "REQ-OBJ-AL-001", "REQ-OBJ-NF-001"})
+    void theObjectsOfReceivedEventsMatchTheModel() {
+        EventLogObject log = new EventLogObject(LocalObject.eventLog(1, "l").description("d").build(), 10_000);
+        assertAligned("event-log", log.properties());
+        for (String w : writable(model("event-log"))) {
+            assertThat(EventLogObject.isWritable(PropertyIdentifier.byName(w).orElseThrow())).as(w).isTrue();
+        }
+        AlertEnrollmentObject alerts = new AlertEnrollmentObject(LocalObject.alertEnrollment(1, "a").description("d")
+                .eventReporting(LocalObject.EventReporting.alerts(1, 9)).build(),
+                ObjectIdentifier.of(ObjectType.DEVICE, 1), n -> null);
+        assertAligned("alert-enrollment", alerts.properties());
+        NotificationForwarderObject f = new NotificationForwarderObject(LocalObject.notificationForwarder(1, "f")
+                .description("d").build(), (r, confirmed, forwarder) -> null, 32, List.of(0), System::nanoTime);
+        assertAligned("notification-forwarder", f.properties());
+        for (String w : writable(model("notification-forwarder"))) {
+            assertThat(NotificationForwarderObject.isWritable(PropertyIdentifier.byName(w).orElseThrow())).as(w)
+                    .isTrue();
+        }
     }
 }

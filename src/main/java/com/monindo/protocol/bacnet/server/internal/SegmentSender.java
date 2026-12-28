@@ -20,6 +20,10 @@ import java.util.concurrent.TimeUnit;
  * and the sender waits for its Segment-ACK, which carries the requester's window (the rule that
  * works with every segmenting peer we tested). Then up to that window of segments at a time, the window never larger than proposed.
  * A missing Segment-ACK retransmits the window up to the retry count, then the transaction is aborted.
+ * A negative Segment-ACK retransmits from the segment after the one it names.
+ * A Segment-ACK that acknowledges no new segment is a duplicate, positive or negative. It sends nothing, and the
+ * retries and the timer stay as they are. So the segments sent for one window are bounded, whatever the requester
+ * sends.
  * Transactions are bounded in total and per peer. Thread-safe.
  */
 final class SegmentSender {
@@ -142,6 +146,11 @@ final class SegmentSender {
             }
             if (acked < 0) {
                 return; // stale or foreign sequence number
+            }
+            if (acked < tx.base) {
+                // A duplicate, positive or negative: it acknowledges no new segment, so nothing is sent. The retries
+                // and the timer stay as they are: the segment timeout sends the window again.
+                return;
             }
             tx.base = acked + 1;
             if (tx.base >= tx.count) {

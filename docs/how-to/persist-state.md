@@ -140,7 +140,8 @@ The library does not encrypt or sign the stored states. A person who can change 
 the next start.
 
 1. Give access to the directory to the account of the server only.
-2. Do not publish secrets in a File object.
+2. Protect the file also because it holds the addresses of the alarm recipients.
+3. Do not publish secrets in a File object.
 
 The store never receives a password.
 
@@ -153,14 +154,38 @@ server left out at start.
 
 The server stores what changed after configuration:
 
-- commands and written values, `Out_Of_Service`, and writable event and trend log settings;
+- commands and written values, `Out_Of_Service`, and writable event settings;
+- recipient lists, with the addresses of the recipients;
+- event states, their time stamps and their acknowledgements;
+- the settings and subscriptions of a Notification Forwarder;
+- the settings of a Schedule and the dates of a Calendar;
+- the recipients and the interval of the time master;
+- the settings of an Event Log, a Trend Log or a Trend Log Multiple, and its newest records, at most 256 KiB for each log;
 - writable proprietary properties and lists;
 - the content of writable files;
 - objects that clients created, and the deletion of objects;
 - `Database_Revision`.
 
-It does not store measured input values, reliability, event states, subscriptions, trend log records or the Network
-Port. Your application supplies those again. For the Network Port, use `ScPortStore`.
+It does not store measured input values, reliability, COV subscriptions, or the Network Port.
+Your application supplies those again. For the Network Port, use `ScPortStore`.
+
+After a restart, an alarm of an input stays as it was until you give the first value with `updatePresentValue`. An object
+that was in `fault` stays in `fault` until you call `setReliability`. The server sends no notification again for an alarm
+that it stored.
+
+A Schedule calculates its value again after a restart, and writes it to its members. While it is out of service, it keeps the
+value that was written. The server leaves out a stored member that your application does not permit any more.
+
+New records of an Event Log are written at most once a second, those of the Trend Logs once a minute, and both at
+`close()`. After a restart, a log that is enabled gets a `log-interrupted` record. The records and `Total_Record_Count` go
+on from there. If your application gives other members to a Trend Log Multiple, the server leaves out its stored records: they
+belong to the old members. A crash can lose the records of the last second, or of the last minute for a Trend Log.
+
+If your application gives old records to a Trend Log before `start()`, it can continue to do so: the server does not add a
+record again when the store has one with the same time and value.
+
+Version 0.2.0 and earlier do not read a state that contains an event state, a schedule or a Trend Log Multiple. If you go back to one of them, it leaves out
+the stored state of these objects.
 
 ## What clients see
 

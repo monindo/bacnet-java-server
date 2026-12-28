@@ -16,19 +16,23 @@ import com.monindo.protocol.bacnet.PropertyReference;
 import com.monindo.protocol.bacnet.PropertyResult;
 import com.monindo.protocol.bacnet.apdu.PropertyCodec.ObjectReads;
 import com.monindo.protocol.bacnet.apdu.PropertyCodec.ObjectResults;
+import com.monindo.protocol.bacnet.type.Destination;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
- * The server's objects: the Device object, the application's points, File and Trend Log objects, and the value
+ * The server's objects: the Device object, the application's points, File and log objects, and the value
  * objects created from the network (CreateObject). One lock guards every read and write, so a request sees a
  * consistent state; change notifications for COV are given after the lock is released.
  *
@@ -51,7 +55,7 @@ final class ObjectDatabase {
 
     /** The event-reporting state of one point, as GetEventInformation and the summaries read it. */
     record EventView(ObjectIdentifier object, EventState state, EventTransitions acked, List<TimeStamp> stamps,
-                     LocalObject.EventReporting reporting) {
+                     LocalObject.EventReporting reporting, List<Destination> recipients) {
     }
 
     /** A CreateObject refused: its error and first failed element (1-based; 0 when not about an initial value). */
@@ -95,11 +99,20 @@ final class ObjectDatabase {
     private final int minLogIntervalSeconds;
     final Supplier<LocalDateTime> clock;
     volatile ChangeListener listener = NO_LISTENER;
+    /** The Event Enrollment objects; an identifier can stay after its object went. */
+    private final Set<ObjectIdentifier> enrollments = new LinkedHashSet<>();
+    /** The Event Log and Notification Forwarder objects, which take event notifications; as {@link #enrollments}. */
+    final Set<ObjectIdentifier> receivers = new LinkedHashSet<>();
+    private volatile RecipientRules recipientRules = (recipient, confirmed, forwarder) -> null;
+    private volatile List<Integer> ports = List.of(0);
+    /** The monotonic clock, in nanoseconds, of what has an end of life. */
+    private volatile LongSupplier nanos = System::nanoTime;
     private final DatabaseFiles files = new DatabaseFiles(this);
     private final DatabasePort networkPort;
     private final DatabaseLogs logs = new DatabaseLogs(this);
     private final DatabaseEvents events = new DatabaseEvents(this);
     private final DatabaseCreation creation = new DatabaseCreation(this);
+    private final DatabaseSchedules schedules = new DatabaseSchedules(this);
     /** Built-in objects (the port and its files): outside the object limit, never removed or deleted. */
     final Set<ObjectIdentifier> builtIn = new HashSet<>();
     final ServerConfig config;
@@ -107,7 +120,7 @@ final class ObjectDatabase {
     DatabaseState state;
 
     ObjectDatabase(ServerConfig config) {
-        this(config, LocalDateTime::now);
+        this(config, () -> LocalDateTime.now(config.clock()));
     }
 
     /** {@code clock}: the local date and time of file modifications, log records and event time stamps. */
@@ -118,7 +131,7 @@ final class ObjectDatabase {
         this.minLogIntervalSeconds = config.limits().minLogIntervalSeconds();
         this.clock = Objects.requireNonNull(clock, "clock");
         this.config = config;
-        this.device = new DeviceObject(config, this::identifiersLocked);
+        this.device = new DeviceObject(config, this::identifiersLocked, events::takesRemote, clock, () -> recipientRules);
         names.put(config.identity().name(), device.identifier());
         this.networkPort = new DatabasePort(this, config);
     }
@@ -176,8 +189,102 @@ final class ObjectDatabase {
         return creation;
     }
 
+    DatabaseSchedules schedules() {
+        return schedules;
+    }
+
+    /** The time zone of the clock. */
+    ZoneId zone() {
+        return config.clock().getZone();
+    }
+
+    /** The Notification Class object of a number, or {@code null}. Lock held. */
+    NotificationClassObject notificationClass(long number) {
+        return number < ObjectIdentifier.WILDCARD_INSTANCE && objects.get(ObjectIdentifier.of(
+                ObjectType.NOTIFICATION_CLASS, (int) number)) instanceof NotificationClassObject c ? c : null;
+    }
+
+    /**
+     * What the recipient lists accept; set once, before the first object.
+     *
+     * @param ports the port identifiers in the Port_Filter of a Notification Forwarder
+     * @throws IllegalArgumentException when the rules refuse a recipient of the time master
+     */
+    void setRecipientRules(RecipientRules rules, List<Integer> ports) {
+        this.recipientRules = Objects.requireNonNull(rules, "rules");
+        this.ports = List.copyOf(ports);
+        synchronized (lock) {
+            if (device.timeMaster() != null) {
+                device.timeMaster().check();
+            }
+        }
+    }
+
+    /** The settings of the time master, or {@code null}. */
+    TimeMasterSettings.Values timeMaster() {
+        synchronized (lock) {
+            return device.timeMaster() == null ? null : device.timeMaster().values();
+        }
+    }
+
+    /** For tests: another monotonic clock, for the objects that are added from now on. */
+    void setNanoClock(LongSupplier nanos) {
+        this.nanos = Objects.requireNonNull(nanos, "nanos");
+    }
+
     void setListener(ChangeListener listener) {
-        this.listener = Objects.requireNonNull(listener, "listener");
+        Objects.requireNonNull(listener, "listener");
+        this.listener = new ChangeListener() {
+            @Override
+            public void changed(ObjectIdentifier object) {
+                Set<ObjectIdentifier> others = schedules.objectChanged(object);
+                listener.changed(object);
+                watchers(object).forEach(listener::changed);
+                logChanges(object);
+                others.forEach(this::changed); // ends: a schedule writes no schedule and no calendar entry
+            }
+
+            @Override
+            public void removed(ObjectIdentifier object) {
+                Set<ObjectIdentifier> others = schedules.objectChanged(object);
+                listener.removed(object);
+                watchers(object).forEach(listener::changed);
+                logChanges(object);
+                others.forEach(this::changed);
+            }
+
+            /** The logs record the change. A log that logs another one sees its record at the next tick: this ends. */
+            private void logChanges(ObjectIdentifier object) {
+                for (ObjectIdentifier log : logs.objectChanged(object)) {
+                    listener.changed(log);
+                    watchers(log).forEach(listener::changed);
+                }
+            }
+        };
+    }
+
+    /** Evaluates the Event Enrollment objects that watch {@code object}; those whose state changed. */
+    private List<ObjectIdentifier> watchers(ObjectIdentifier object) {
+        synchronized (lock) {
+            if (enrollments.isEmpty()) {
+                return List.of();
+            }
+            LocalDateTime now = clock.get();
+            List<ObjectIdentifier> out = new ArrayList<>();
+            for (ObjectIdentifier id : enrollments) {
+                if (objects.get(id) instanceof EventEnrollmentObject e && e.watches(object) && e.evaluate(now)) {
+                    eventsChanged(e);
+                    out.add(id);
+                }
+            }
+            return out;
+        }
+    }
+
+    /** Whether the present value behind the events of {@code o} is only a placeholder after a restart. Lock held. */
+    boolean waitsForValue(ServedObject o) {
+        ServedObject measured = o instanceof EventEnrollmentObject e ? objects.get(e.monitoredObject()) : o;
+        return measured instanceof PointObject p && p.spec.access() == LocalObject.Access.READ_ONLY && !p.valueKnown();
     }
 
     ObjectIdentifier deviceIdentifier() {
@@ -201,7 +308,17 @@ final class ObjectDatabase {
             if (objects.size() - builtIn.size() + reserved >= maxObjects) {
                 throw new IllegalStateException("object database full (" + maxObjects + " objects)");
             }
-            objects.put(spec.identifier(), served(spec));
+            ServedObject added = served(spec);
+            objects.put(spec.identifier(), added);
+            if (added instanceof EventEnrollmentObject) {
+                enrollments.add(added.identifier());
+            } else if (added instanceof EventLogObject || added instanceof NotificationForwarderObject) {
+                receivers.add(added.identifier());
+            } else if (added instanceof ScheduleObject) {
+                schedules.added(added.identifier());
+            } else if (added instanceof TrendLogObject t && t.isCov()) {
+                logs.added(added.identifier());
+            }
             names.put(spec.name(), spec.identifier());
             device.incrementDatabaseRevision();
             if (state != null) {
@@ -221,7 +338,7 @@ final class ObjectDatabase {
             }
             return new FileObject(spec, max, clock.get());
         }
-        if (spec.isTrendLog()) {
+        if (spec.isTrendLog() || spec.isTrendLogMultiple()) {
             if (spec.bufferSize() > maxLogBufferSize) {
                 throw new IllegalArgumentException("buffer size above the server's limit (" + maxLogBufferSize
                         + " records)");
@@ -233,16 +350,86 @@ final class ObjectDatabase {
             }
             spec.startTime().ifPresent(ServerValues::date); // year range checked before anything changes
             spec.stopTime().ifPresent(ServerValues::date);
-            return new TrendLogObject(spec, minLogIntervalSeconds * 100L, maxLogBufferSize);
+            return new TrendLogObject(spec, new TrendLogObject.Rules(device.identifier(), minLogIntervalSeconds * 100L,
+                    maxLogBufferSize, config.limits().maxLogMembers(), config.allowRemoteLogMembers()));
         }
-        return spec.isPoint() ? new PointObject(spec) : new ProprietaryObject(spec);
+        if (spec.isNotificationClass()) {
+            return new NotificationClassObject(spec, recipientRules, config.limits().maxRecipientsPerClass());
+        }
+        if (spec.isEventEnrollment()) {
+            return new EventEnrollmentObject(spec, device.identifier(), this::find, this::notificationClass);
+        }
+        if (spec.isEventLog()) {
+            if (spec.bufferSize() > maxLogBufferSize) {
+                throw new IllegalArgumentException("buffer size above the server's limit (" + maxLogBufferSize
+                        + " records)");
+            }
+            spec.startTime().ifPresent(ServerValues::date); // year range checked before anything changes
+            spec.stopTime().ifPresent(ServerValues::date);
+            return new EventLogObject(spec, maxLogBufferSize);
+        }
+        if (spec.isAlertEnrollment()) {
+            return new AlertEnrollmentObject(spec, device.identifier(), this::notificationClass);
+        }
+        if (spec.isNotificationForwarder()) {
+            return new NotificationForwarderObject(spec, recipientRules, config.limits().maxRecipientsPerClass(),
+                    ports, nanos);
+        }
+        if (spec.isCalendar()) {
+            return new CalendarObject(spec, config.limits().maxScheduleEntries(), clock.get());
+        }
+        if (spec.isSchedule()) {
+            return new ScheduleObject(spec, new ScheduleObject.Rules(device.identifier(),
+                    config.limits().maxScheduleEntries(), config.limits().maxScheduleTargets(),
+                    config.allowRemoteScheduleTargets()), schedules::calendar, clock.get());
+        }
+        return spec.isPoint() ? new PointObject(spec, this::notificationClass) : new ProprietaryObject(spec);
     }
 
-    /** The value of a property the application added (local API). */
+    /** The value of a property the application added, or of the configuration of a schedule (local API). */
     BACnetValue addedProperty(ObjectIdentifier id, PropertyIdentifier property) {
         synchronized (lock) {
+            ServedObject o = objects.get(Objects.requireNonNull(id, "object"));
+            if (DatabaseSchedules.isConfiguration(o, Objects.requireNonNull(property, "property"))) {
+                return o.read(property);
+            }
+            if (isTimeMaster(id, property)) {
+                return device.read(property);
+            }
             return withAdded(id, property).added().value(property);
         }
+    }
+
+    /** Whether the property is one of the time master in the Device object. Lock held. */
+    private boolean isTimeMaster(ObjectIdentifier id, PropertyIdentifier property) {
+        return isDevice(id) && device.isWritable(property);
+    }
+
+    /** Changes the configuration of a Schedule or a Calendar. Lock held. */
+    private void configure(ServedObject o, PropertyIdentifier property, BACnetValue value) {
+        PropertyReference ref = PropertyReference.of(property);
+        try {
+            if (o instanceof ScheduleObject s) {
+                s.set(ref, value, clock.get());
+            } else if (o instanceof CalendarObject c) {
+                c.write(ref, value, clock.get());
+            }
+        } catch (PropertyException e) {
+            if (o instanceof ScheduleObject s && property.equals(PropertyIdentifier.PRESENT_VALUE)
+                    && !s.outOfService()) {
+                throw new IllegalStateException(o.identifier() + " is in service: it calculates its value");
+            }
+            throw new IllegalArgumentException("value refused for " + property.name() + " of " + o.identifier() + ": "
+                    + e.error());
+        }
+        localChange(o, scheduleFields(property));
+    }
+
+    /** The fields to store after a write of a property of a schedule: the value stays while it is out of service. */
+    static DatabaseState.Field[] scheduleFields(PropertyIdentifier property) {
+        DatabaseState.Field field = new DatabaseState.Field(property, 0);
+        return property.equals(PropertyIdentifier.OUT_OF_SERVICE) ? new DatabaseState.Field[] {field,
+            new DatabaseState.Field(PropertyIdentifier.PRESENT_VALUE, 0)} : new DatabaseState.Field[] {field};
     }
 
     /** Changes a property the application added (local API); COV subscribers are notified. */
@@ -250,10 +437,25 @@ final class ObjectDatabase {
         Objects.requireNonNull(value, "value");
         ObjectIdentifier changed;
         synchronized (lock) {
-            ServedObject o = withAdded(id, property);
-            o.added().set(property, value);
-            localChange(o, new DatabaseState.Field(property, 0));
-            changed = o.identifier();
+            ServedObject configured = objects.get(Objects.requireNonNull(id, "object"));
+            if (DatabaseSchedules.isConfiguration(configured, Objects.requireNonNull(property, "property"))) {
+                configure(configured, property, value);
+                changed = id;
+            } else if (isTimeMaster(id, property)) {
+                try {
+                    device.timeMaster().write(PropertyReference.of(property), value, true);
+                } catch (PropertyException e) {
+                    throw new IllegalArgumentException("value refused for " + property.name() + " of the Device object: "
+                            + e.error());
+                }
+                localChange(device, new DatabaseState.Field(property, 0));
+                changed = device.identifier();
+            } else {
+                ServedObject o = withAdded(id, property);
+                o.added().set(property, value);
+                localChange(o, new DatabaseState.Field(property, 0));
+                changed = o.identifier();
+            }
         }
         listener.changed(changed);
     }
@@ -281,6 +483,10 @@ final class ObjectDatabase {
             if (removed == null) {
                 return false;
             }
+            enrollments.remove(id);
+            receivers.remove(id);
+            schedules.removed(id);
+            logs.removed(id);
             names.remove(removed.name());
             device.incrementDatabaseRevision();
             if (state != null) {
@@ -484,7 +690,7 @@ final class ObjectDatabase {
 
     /**
      * Checks one network write on a private copy of its object; nothing changes. {@code true} when the write would be
-     * accepted; {@code false} when the object has no private copy (the Device object and the Network Port objects), so
+     * accepted; {@code false} when the object has no private copy (the Network Port objects), so
      * the write cannot be checked in advance.
      *
      * @throws PropertyException with the error that the write would get
@@ -519,15 +725,35 @@ final class ObjectDatabase {
         } else if (so instanceof NetworkPortObject np) {
             return networkPort.write(np, ref, value);
         } else if (so instanceof FileObject f) {
-            if (!f.isWritable(p)) {
-                throw PropertyException.writeAccessDenied();
+            if (!f.isWritable(p) || p.equals(PropertyIdentifier.FILE_SIZE) && builtIn.contains(f.identifier())) {
+                throw PropertyException.writeAccessDenied(); // a certificate file changes through the Network Port only
             }
             if (ref.arrayIndex().isPresent()) {
                 throw PropertyException.notAnArray();
             }
-            f.writeArchive(value);
+            if (p.equals(PropertyIdentifier.FILE_SIZE)) {
+                f.writeSize(value, now);
+            } else {
+                f.writeArchive(value);
+            }
+        } else if (so instanceof EventEnrollmentObject e) {
+            e.write(ref, value, now);
+        } else if (so instanceof NotificationClassObject c) {
+            c.write(ref, value);
+        } else if (so instanceof EventLogObject l) {
+            logs.write(l, ref, value, now);
+        } else if (so instanceof AlertEnrollmentObject a) {
+            a.write(ref, value);
+        } else if (so instanceof NotificationForwarderObject f) {
+            f.write(ref, value);
+        } else if (so instanceof ScheduleObject s) {
+            s.write(ref, value, now);
+        } else if (so instanceof CalendarObject c) {
+            c.write(ref, value, now);
+        } else if (so instanceof DeviceObject d && d.isWritable(p)) {
+            d.timeMaster().write(ref, value, false);
         } else if (!(so instanceof PointObject o)) {
-            throw PropertyException.writeAccessDenied(); // nothing in the Device object is writable
+            throw PropertyException.writeAccessDenied(); // nothing else in the Device object is writable
         } else {
             if (p.equals(PropertyIdentifier.PRESENT_VALUE)) {
                 writePresentValue(o, ref, value, priority);
@@ -569,34 +795,96 @@ final class ObjectDatabase {
         }
     }
 
+    /** The application gave a value: evaluates the events of the object, and has a new event state stored. Lock held. */
+    private void given(PointObject o) {
+        valueGiven(o);
+        o.evaluate(clock.get());
+        eventsChanged(o);
+    }
+
+    /** The value of {@code o} is not a placeholder any more, for the object and for what watches it. Lock held. */
+    private void valueGiven(PointObject o) {
+        o.valueGiven();
+        if (objects.get(o.identifier()) != o) {
+            return; // a private copy: nobody watches it
+        }
+        for (EventEnrollmentObject e : monitoring(o)) {
+            e.events().valueGiven();
+        }
+    }
+
+    private List<EventEnrollmentObject> monitoring(PointObject o) {
+        List<EventEnrollmentObject> out = new ArrayList<>();
+        for (ObjectIdentifier id : enrollments) {
+            if (objects.get(id) instanceof EventEnrollmentObject e && e.monitoredObject().equals(o.identifier())) {
+                out.add(e);
+            }
+        }
+        return out;
+    }
+
+    /** Has the new records of a served Event Log stored later. Lock held. */
+    void recordsChanged(EventLogObject log) {
+        if (state != null) {
+            state.recordsChanged(log);
+        }
+    }
+
+    /** Has the new records of a served Trend Log stored later. Lock held. */
+    void recordsChanged(TrendLogObject log) {
+        if (state != null) {
+            state.recordsChanged(log);
+        }
+    }
+
+    /** The monotonic clock, in nanoseconds. */
+    long nanoTime() {
+        return nanos.getAsLong();
+    }
+
+    /** Has a new event state of a served object stored later. Lock held. */
+    void eventsChanged(ServedObject o) {
+        if (state != null) {
+            state.eventsChanged(o);
+        }
+    }
+
     /**
-     * The server's one-second tick: polled Trend Logs that are due sample their property, and analog points with the
-     * out-of-range algorithm evaluate their Time_Delay. Notifies the objects whose state changed.
+     * The server's one-second tick: the trend logs that are due sample their properties, and points with an event
+     * algorithm evaluate their time delay. Notifies the objects whose state changed.
      */
     void tick() {
         tick(clock.get());
     }
 
     void tick(LocalDateTime now) {
-        List<ObjectIdentifier> changed = new ArrayList<>();
+        DatabaseSchedules.Round round = new DatabaseSchedules.Round();
+        Set<ObjectIdentifier> changed = round.changed();
         synchronized (lock) {
+            schedules.tick(now, round); // first: what it writes is then seen by the logs and the events
             for (ServedObject so : objects.values()) {
                 if (so instanceof TrendLogObject t) {
-                    if (t.due(now)) {
-                        logs.sample(t, now);
+                    if (t.due(now) ? logs.sample(t, now) : t.isCov() && logs.sampleChange(t, now)) {
+                        recordsChanged(t);
                         changed.add(t.identifier());
                     }
-                } else if (so instanceof PointObject o && o.evaluate(now)) {
-                    changed.add(o.identifier());
+                } else if (so instanceof NotificationForwarderObject f) {
+                    if (f.subscribers().expire()) {
+                        localChange(f, new DatabaseState.Field(PropertyIdentifier.SUBSCRIBED_RECIPIENTS, 0));
+                    }
+                } else if (!(so instanceof ScheduleObject) && so.evaluate(now)) {
+                    eventsChanged(so);
+                    changed.add(so.identifier());
                 }
             }
         }
+        schedules.publish(round);
         for (ObjectIdentifier id : changed) {
             listener.changed(id);
         }
     }
 
-    private static void writePresentValue(PointObject o, PropertyReference ref, BACnetValue value, long priority)
+    private void writePresentValue(PointObject o, PropertyReference ref, BACnetValue value, long priority)
             throws PropertyException {
         if (!o.presentValueWritable()) {
             throw PropertyException.writeAccessDenied();
@@ -620,6 +908,9 @@ final class ObjectDatabase {
             }
             check(o.spec, value);
             o.setPresentValue(value);
+            if (o.spec.isInput()) {
+                valueGiven(o); // out of service: the network gives the value
+            }
         }
     }
 
@@ -659,17 +950,26 @@ final class ObjectDatabase {
             if (resolve(id).equals(device.identifier())) {
                 throw new IllegalArgumentException("the Device object has no Present_Value");
             }
-            return point(id).effectivePresentValue();
+            ServedObject o = objects.get(id);
+            return o instanceof ScheduleObject s ? s.presentValue()
+                    : o instanceof CalendarObject c ? new BACnetValue.Bool(c.presentValue())
+                    : point(id).effectivePresentValue();
         }
     }
 
     boolean outOfService(ObjectIdentifier id) {
         synchronized (lock) {
-            return point(id).outOfService();
+            ServedObject o = objects.get(id);
+            return o instanceof NotificationForwarderObject f ? f.outOfService()
+                    : o instanceof ScheduleObject s ? s.outOfService() : point(id).outOfService();
         }
     }
 
     void updatePresentValue(ObjectIdentifier id, BACnetValue value) {
+        if (Objects.requireNonNull(id, "object").type().equals(ObjectType.SCHEDULE) && contains(id)) {
+            setAddedProperty(id, PropertyIdentifier.PRESENT_VALUE, value);
+            return;
+        }
         synchronized (lock) {
             PointObject o = point(id);
             if (o.isCommandable()) {
@@ -681,7 +981,7 @@ final class ObjectDatabase {
             } else {
                 o.setPresentValue(value);
             }
-            o.evaluate(clock.get());
+            given(o);
             if (!o.spec.isInput() || !o.outOfService()) {
                 localChange(o, new DatabaseState.Field(PropertyIdentifier.PRESENT_VALUE, 0));
             }
@@ -700,17 +1000,27 @@ final class ObjectDatabase {
                 checkLocal(o.spec, value);
             }
             o.command(value, priority.level());
-            o.evaluate(clock.get());
+            given(o);
             localChange(o, new DatabaseState.Field(PropertyIdentifier.PRIORITY_ARRAY, priority.level()));
         }
         listener.changed(id);
     }
 
     void setOutOfService(ObjectIdentifier id, boolean oos) {
+        if (Objects.requireNonNull(id, "object").type().equals(ObjectType.SCHEDULE) && contains(id)) {
+            setAddedProperty(id, PropertyIdentifier.OUT_OF_SERVICE, new BACnetValue.Bool(oos));
+            return;
+        }
         synchronized (lock) {
+            if (objects.get(Objects.requireNonNull(id, "object")) instanceof NotificationForwarderObject f) {
+                f.setOutOfService(oos);
+                localChange(f, new DatabaseState.Field(PropertyIdentifier.OUT_OF_SERVICE, 0));
+                return;
+            }
             PointObject o = point(id);
             o.setOutOfService(oos);
             o.evaluate(clock.get());
+            eventsChanged(o);
             localChange(o, new DatabaseState.Field(PropertyIdentifier.OUT_OF_SERVICE, 0));
             if (o.spec.isInput()) { // coupling the input again changes Present_Value
                 localChange(o, new DatabaseState.Field(PropertyIdentifier.PRESENT_VALUE, 0));
@@ -724,7 +1034,24 @@ final class ObjectDatabase {
             throw new IllegalArgumentException("reliability out of range 0..65535: " + reliability);
         }
         synchronized (lock) {
-            point(id).setReliability(reliability);
+            PointObject o = point(id);
+            o.setReliability(reliability);
+            o.reliabilityGiven();
+            monitoring(o).forEach(e -> e.events().reliabilityGiven());
+            o.evaluate(clock.get());
+            eventsChanged(o);
+        }
+        listener.changed(id);
+    }
+
+    /** Feedback_Value of an output with the command-failure algorithm (local API). */
+    void updateFeedbackValue(ObjectIdentifier id, BACnetValue value) {
+        Objects.requireNonNull(value, "value");
+        synchronized (lock) {
+            PointObject o = point(id);
+            o.feedback(value);
+            o.evaluate(clock.get());
+            eventsChanged(o);
         }
         listener.changed(id);
     }

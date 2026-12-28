@@ -10,6 +10,7 @@ import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.tsm.Frames;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
@@ -27,21 +28,26 @@ final class LoopbackPair implements AutoCloseable {
     final BACnetServer server;
     final BACnetClient client;
     final List<DiagnosticEvent> events;
+    /** Where the client receives. */
+    final InetSocketAddress clientAddress;
     private ServerWireTest.Probe probe;
 
-    private LoopbackPair(BACnetServer server, BACnetClient client, List<DiagnosticEvent> events) {
+    private LoopbackPair(BACnetServer server, BACnetClient client, List<DiagnosticEvent> events,
+                         int clientPort) {
         this.server = server;
         this.client = client;
         this.events = events;
+        this.clientAddress = new InetSocketAddress(InetAddress.getLoopbackAddress(), clientPort);
     }
 
     static LoopbackPair start(Consumer<BACnetServer.Builder> serverCustom, Consumer<BACnetServer> objects)
             throws Exception {
         List<DiagnosticEvent> events = new CopyOnWriteArrayList<>();
         int serverPort = TestPorts.udp();
+        int clientPort = TestPorts.udp();
         BACnetClient client = BACnetClient.builder()
                 .bindAddress(InetAddress.getLoopbackAddress())
-                .port(0)
+                .port(clientPort)
                 .broadcastAddress(InetAddress.getLoopbackAddress())
                 .broadcastPort(serverPort)
                 .apduTimeout(Duration.ofMillis(1_000))
@@ -66,7 +72,7 @@ final class LoopbackPair implements AutoCloseable {
             objects.accept(server);
             server.start();
             client.registerDevice(ServerLoopbackTest.DEVICE, BACnetAddress.ip(server.localAddress()));
-            return new LoopbackPair(server, client, events);
+            return new LoopbackPair(server, client, events, clientPort);
         } catch (Exception | Error e) {
             client.close();
             if (server != null) {

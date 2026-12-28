@@ -1,8 +1,8 @@
 # bacnet-java-server
 
 [![Maven](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.monindo.com%2Fcom%2Fmonindo%2Fprotocol%2Fbacnet-server%2Fmaven-metadata.xml&label=maven.monindo.com)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/maven-metadata.xml)
-[![Javadoc](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.monindo.com%2Fcom%2Fmonindo%2Fprotocol%2Fbacnet-server%2Fmaven-metadata.xml&label=Javadoc&color=blue)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.0/javadoc/index.html)
-[![SBOM](https://img.shields.io/badge/SBOM-CycloneDX-blue)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.0/bacnet-server-0.2.0-cyclonedx.json)
+[![Javadoc](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.monindo.com%2Fcom%2Fmonindo%2Fprotocol%2Fbacnet-server%2Fmaven-metadata.xml&label=Javadoc&color=blue)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.1/javadoc/index.html)
+[![SBOM](https://img.shields.io/badge/SBOM-CycloneDX-blue)](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.1/bacnet-server-0.2.1-cyclonedx.json)
 [![Licence](https://img.shields.io/github/license/monindo/bacnet-java-server)](LICENSE)
 [![Java 21](https://img.shields.io/badge/Java-21%2B-orange)](https://openjdk.org/projects/jdk/21/)
 
@@ -22,7 +22,15 @@ behaviour that the standard permits. See the [compatibility matrix](docs/referen
   [add proprietary properties and object types](docs/how-to/add-proprietary-properties.md).
 - ReadProperty, ReadPropertyMultiple, WriteProperty and WritePropertyMultiple, Who-Is and Who-Has, SubscribeCOV and
   SubscribeCOVProperty, segmented requests and answers.
-- File objects, Trend Logs, event states and alarm summaries, CreateObject and DeleteObject.
+- File objects, CreateObject and DeleteObject.
+- [Trend logs](docs/how-to/record-trends.md): Trend Log and Trend Log Multiple objects that the server fills at an interval, at
+  each change or on demand, also with values of other devices if you permit it.
+- Alarms: event algorithms, Notification Class and Event Enrollment objects, confirmed and unconfirmed
+  [alarm notifications](docs/how-to/send-alarm-notifications.md), alerts, alarm summaries and acknowledgements.
+- [Events of other devices](docs/how-to/collect-events-from-other-devices.md): Event Log and Notification Forwarder objects.
+- [Schedules](docs/how-to/run-schedules.md): Schedule and Calendar objects that the server executes, in its own objects and,
+  if you permit it, in other devices.
+- [Time master](docs/how-to/send-the-time.md): the server sends the time to other devices, at an interval or at fixed times.
 - BACnet/IP, BACnet/IPv6 and BACnet/SC. On BACnet/SC, the server can also be the hub and accept direct connections.
 - Safe defaults: writes, device control, object management, file writes and alarm acknowledgements from the network
   are refused until your application installs a policy. Each accepted or refused write raises an audit event.
@@ -37,8 +45,7 @@ behaviour that the standard permits. See the [compatibility matrix](docs/referen
 
 - Version 0.x: the API can change before 1.0.
 - The tests use software implementations only. Test the server with your clients before you rely on it.
-- Not implemented: event and acknowledgement notifications, Notification Class objects, record file access, backup
-  and restore. There is no MS/TP data link and no routing.
+- Not implemented: record file access, backup and restore. There is no MS/TP data link and no routing.
 - Some services do nothing until your application installs a handler: list changes, PrivateTransfer, TextMessage,
   LifeSafetyOperation, WriteGroup and others. See [Handle services](docs/how-to/handle-services.md).
 - The server never restarts anything itself: it hands ReinitializeDevice to your handler.
@@ -63,7 +70,7 @@ Then add the dependency:
 <dependency>
     <groupId>com.monindo.protocol</groupId>
     <artifactId>bacnet-server</artifactId>
-    <version>0.2.0</version>
+    <version>0.2.1</version>
 </dependency>
 ```
 
@@ -76,7 +83,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.monindo.protocol:bacnet-server:0.2.0")
+    implementation("com.monindo.protocol:bacnet-server:0.2.1")
 }
 ```
 
@@ -110,10 +117,13 @@ explains each part.
 | See the whole API with examples | [API](docs/reference/api-overview.md) |
 | Set an option | [Configuration](docs/reference/configuration.md) |
 | Accept list changes, messages and commands | [Handle services](docs/how-to/handle-services.md) |
+| Write values at given times | [Run schedules](docs/how-to/run-schedules.md) |
+| Keep a history of values | [Record trends](docs/how-to/record-trends.md) |
+| Send the time to other devices | [Send the time](docs/how-to/send-the-time.md) |
 | Keep the changes of clients across restarts | [Persist state](docs/how-to/persist-state.md) |
 | Run a server and a client on one port | [Run on a node](docs/how-to/run-on-a-node.md) |
 | Check a client or library | [Compatibility](docs/reference/compatibility.md) |
-| See every public class and method | [Javadoc](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.0/javadoc/index.html) |
+| See every public class and method | [Javadoc](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.1/javadoc/index.html) |
 | See every page | [Documentation](docs/README.md) |
 | See what changed in each version | [Changelog](CHANGELOG.md) |
 
@@ -157,7 +167,7 @@ To report a vulnerability, read [SECURITY.md](SECURITY.md). To report a bug or a
 
 Each release in the Maven repository has an SBOM, in the CycloneDX format. It lists the library and its dependencies,
 with their versions and licences. Read the
-[SBOM of the latest release](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.0/bacnet-server-0.2.0-cyclonedx.json).
+[SBOM of the latest release](https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.1/bacnet-server-0.2.1-cyclonedx.json).
 
 Monindo signs each file of a release with its release key. The signature of a file is the file with `.asc` added to
 its name, in the same folder. The release key:
@@ -169,11 +179,11 @@ To verify the jar of the latest release, download the jar and its signature, get
 verify the signature:
 
 ```bash
-URL=https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.0
-curl -fsSLO "$URL/bacnet-server-0.2.0.jar"
-curl -fsSLO "$URL/bacnet-server-0.2.0.jar.asc"
+URL=https://maven.monindo.com/com/monindo/protocol/bacnet-server/0.2.1
+curl -fsSLO "$URL/bacnet-server-0.2.1.jar"
+curl -fsSLO "$URL/bacnet-server-0.2.1.jar.asc"
 gpg --keyserver hkps://keys.openpgp.org --recv-keys 9B8950E0AE271249B236D7537F608781D4225E28
-gpg --verify bacnet-server-0.2.0.jar.asc bacnet-server-0.2.0.jar
+gpg --verify bacnet-server-0.2.1.jar.asc bacnet-server-0.2.1.jar
 ```
 
 gpg must print `Good signature from "Monindo <dev@monindo.com>"`. If it warns that the key is not certified, make

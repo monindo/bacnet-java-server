@@ -73,7 +73,18 @@ final class StateTransaction {
                 && o.isCommandable()
                 ? new DatabaseState.Field(PropertyIdentifier.PRIORITY_ARRAY, priority < 0 ? 16 : (int) priority)
                 : new DatabaseState.Field(p, 0);
-        change(copy, List.of(field), live -> db.apply(live, ref, value, priority, now));
+        change(copy, copy instanceof ScheduleObject && !copy.added().contains(p)
+                ? List.of(ObjectDatabase.scheduleFields(p)) : List.of(field),
+                live -> db.apply(live, ref, value, priority, now));
+        if (copy.events() != null && copy.events().takeChanged()) {
+            // The transition that the write causes is committed with it.
+            fields.computeIfAbsent(copy.identifier(), k -> new LinkedHashSet<>()).add(DatabaseState.EVENTS);
+        }
+        if (copy instanceof EventLogObject log && log.takeRecordsChanged()
+                || copy instanceof TrendLogObject t && t.takeRecordsChanged() && !p.equals(PropertyIdentifier.TRIGGER)) {
+            // An emptied log is empty in the store too. A sample is stored later, like those of a polled log.
+            fields.computeIfAbsent(copy.identifier(), k -> new LinkedHashSet<>()).add(DatabaseState.RECORDS);
+        }
     }
 
     /** AtomicWriteFile, stream access, after the file-write policy permitted it; returns where the data goes. */
@@ -152,7 +163,9 @@ final class StateTransaction {
         fields.forEach((id, changes) -> {
             Set<DatabaseState.Field> all = new LinkedHashSet<>(state.changed.getOrDefault(id, Set.of()));
             all.addAll(changes);
-            saves.add(new StoredState(id, state.encodeObject(copies.get(id), all, state.created.get(id))));
+            saves.add(new StoredState(id, id.equals(db.device.identifier())
+                    ? state.encodeDevice(db.device.databaseRevision(), state.fingerprint(null, null), copies.get(id), all)
+                    : state.encodeObject(copies.get(id), all, state.created.get(id))));
         });
         ObjectIdentifier device = db.device.identifier();
         long revision = db.device.databaseRevision() + 1 & 0xFFFF_FFFFL;
@@ -161,7 +174,7 @@ final class StateTransaction {
             saves.add(new StoredState(id, state.encodeObject(creating, createdFields(),
                     state.tombstones.contains(id))));
             saves.add(new StoredState(device,
-                    DatabaseState.encodeDevice(revision, state.fingerprint(creating, null))));
+                    state.encodeDevice(revision, state.fingerprint(creating, null), db.device, deviceFields())));
         } else if (deleting != null) {
             Boolean replaces = state.created.get(deleting);
             if (replaces == null || replaces) {
@@ -170,7 +183,7 @@ final class StateTransaction {
                 removes.add(deleting);
             }
             saves.add(new StoredState(device,
-                    DatabaseState.encodeDevice(revision, state.fingerprint(null, deleting))));
+                    state.encodeDevice(revision, state.fingerprint(null, deleting), db.device, deviceFields())));
         }
         if (saves.isEmpty() && removes.isEmpty()) {
             return null;
@@ -178,6 +191,10 @@ final class StateTransaction {
         batch = new StateBatch(saves, removes);
         state.staged(batch);
         return batch;
+    }
+
+    private Set<DatabaseState.Field> deviceFields() {
+        return state.changed.getOrDefault(db.device.identifier(), Set.of());
     }
 
     private static Set<DatabaseState.Field> createdFields() {
@@ -199,7 +216,8 @@ final class StateTransaction {
         Set<ObjectIdentifier> notify = new LinkedHashSet<>();
         List<Runnable> notifications = new ArrayList<>();
         for (Effect effect : effects) {
-            ServedObject live = db.objects.get(effect.object());
+            ServedObject live = effect.object().equals(db.device.identifier()) ? db.device
+                    : db.objects.get(effect.object());
             if (live == null || local.contains(new Touch(effect.object(), DatabaseState.OBJECT))
                     || effect.fields().stream().anyMatch(f -> local.contains(new Touch(effect.object(), f)))) {
                 continue;
@@ -213,6 +231,12 @@ final class StateTransaction {
                 if (state.persisted(live, field)) {
                     state.changed.computeIfAbsent(effect.object(), k -> new LinkedHashSet<>()).add(field);
                 }
+            }
+            events(live);
+            if (live instanceof EventLogObject log) {
+                state.recordsChanged(log);
+            } else if (live instanceof TrendLogObject log) {
+                state.recordsChanged(log);
             }
             notify.add(effect.object());
         }
@@ -241,6 +265,20 @@ final class StateTransaction {
         }
         notify.forEach(id -> notifications.add(() -> db.listener.changed(id)));
         return notifications;
+    }
+
+    /** The event state of a served object after its write: what the batch did not store like this is stored later. */
+    private void events(ServedObject live) {
+        if (live.events() == null || !live.events().takeChanged()) {
+            return;
+        }
+        ServedObject copy = copies.get(live.identifier());
+        if (copy != null && copy.events().stored().equals(live.events().stored())) {
+            state.changed.computeIfAbsent(live.identifier(), k -> new LinkedHashSet<>()).add(DatabaseState.EVENTS);
+        } else {
+            live.events().markChanged();
+            state.eventsChanged(live);
+        }
     }
 
     /** The commit failed: nothing is applied, and the live state is written again later. */

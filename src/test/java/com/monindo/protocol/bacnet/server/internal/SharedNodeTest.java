@@ -7,6 +7,8 @@ import com.monindo.protocol.bacnet.BACnetAddress;
 import com.monindo.protocol.bacnet.BACnetValue;
 import com.monindo.protocol.bacnet.CommunicationState;
 import com.monindo.protocol.bacnet.DeviceIdentifier;
+import com.monindo.protocol.bacnet.EventTransitions;
+import com.monindo.protocol.bacnet.EventType;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.ObjectType;
 import com.monindo.protocol.bacnet.PropertyIdentifier;
@@ -14,12 +16,12 @@ import com.monindo.protocol.bacnet.client.BACnetClient;
 import com.monindo.protocol.bacnet.client.CovNotification;
 import com.monindo.protocol.bacnet.client.CovOptions;
 import com.monindo.protocol.bacnet.client.DiscoveredDevice;
+import com.monindo.protocol.bacnet.kb.Requirement;
 import com.monindo.protocol.bacnet.nettest.TestPorts;
 import com.monindo.protocol.bacnet.node.BACnetNode;
 import com.monindo.protocol.bacnet.server.BACnetServer;
 import com.monindo.protocol.bacnet.server.DeviceControlPolicy;
 import com.monindo.protocol.bacnet.server.LocalObject;
-import com.monindo.protocol.bacnet.kb.Requirement;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
@@ -227,5 +229,32 @@ class SharedNodeTest {
             assertThat(n).as("COV notification").isNotNull();
             return n;
         }
+    }
+
+    /** The server answers a notification and logs it; the client of the same node gets it too, once. */
+    @Test
+    void theEventsOfAnotherDeviceReachBothRoles() throws Exception {
+        ObjectIdentifier log = ObjectIdentifier.of(
+                ObjectType.EVENT_LOG, 1);
+        ObjectIdentifier point = ObjectIdentifier.of(
+                ObjectType.ANALOG_VALUE, 40);
+        a.server.addObject(LocalObject.eventLog(1, "Events").build());
+        var received = ServerNotificationTest.listen(a.client);
+        b.server.addObject(LocalObject.notificationClass(7, "Alarms")
+                .recipients(List.of(ServerNotificationTest.to(ServerNotificationTest.address(
+                        a.node.localAddress().orElseThrow()), true,
+                        EventTransitions.ALL))).build());
+        b.server.addObject(LocalObject.analogValue(40, "Pressure").presentValue(50f)
+                .eventReporting(LocalObject.EventReporting.alarm(7,
+                        EventType.OUT_OF_RANGE, 1))
+                .outOfRange(new LocalObject.OutOfRange(80f, 20f, 5f, true, true, 0))
+                .build());
+        b.server.updatePresentValue(point, new BACnetValue.Real(90f));
+        assertThat(ServerNotificationTest.next(received).eventObject()).isEqualTo(point);
+        ServerNotificationTest.none(received);
+        assertThat(LoopbackPair.await(b.client.readProperty(a.device, log,
+                PropertyIdentifier.TOTAL_RECORD_COUNT)))
+                .isEqualTo(new BACnetValue.Unsigned(1));
+        assertThat(b.server.statistics().eventNotificationsFailed()).isZero();
     }
 }

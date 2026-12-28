@@ -6,15 +6,27 @@ import com.monindo.protocol.bacnet.EventType;
 import com.monindo.protocol.bacnet.NotifyType;
 import com.monindo.protocol.bacnet.ObjectIdentifier;
 import com.monindo.protocol.bacnet.ObjectType;
+import com.monindo.protocol.bacnet.Priority;
 import com.monindo.protocol.bacnet.PropertyIdentifier;
-
+import com.monindo.protocol.bacnet.server.internal.ScheduleRules;
+import com.monindo.protocol.bacnet.type.CalendarEntry;
+import com.monindo.protocol.bacnet.type.DailySchedule;
+import com.monindo.protocol.bacnet.type.DateRange;
+import com.monindo.protocol.bacnet.type.Destination;
+import com.monindo.protocol.bacnet.type.DeviceObjectPropertyReference;
+import com.monindo.protocol.bacnet.type.EventParameter;
+import com.monindo.protocol.bacnet.type.FaultParameter;
+import com.monindo.protocol.bacnet.type.SpecialEvent;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -25,9 +37,13 @@ import java.util.Set;
  * {@snippet class=JavadocSnippetsTest region=add-objects}
  *
  * <p>Supported types: analog, binary and multi-state input, output and value; File ({@link #file(int, String)},
- * read with AtomicReadFile, written with AtomicWriteFile under the server's {@link FileWritePolicy}); Trend Log
- * ({@link #trendLog(int, String)}, fed by the application with {@code BACnetServer.logRecord} and read with
- * ReadRange). The File and Trend Log models and the event-reporting properties follow the standard.
+ * read with AtomicReadFile, written with AtomicWriteFile under the server's {@link FileWritePolicy});
+ * {@linkplain #trendLog Trend Log} and {@linkplain #trendLogMultiple Trend Log Multiple}, which the server fills or the
+ * application feeds, and which are read with ReadRange; {@linkplain #notificationClass Notification Class}, {@linkplain #eventEnrollment Event Enrollment},
+ * {@linkplain #alertEnrollment Alert Enrollment}, {@linkplain #eventLog Event Log} and
+ * {@linkplain #notificationForwarder Notification Forwarder}; {@linkplain #schedule Schedule} and
+ * {@linkplain #calendar Calendar}, which the server executes. The File and Trend Log models and the event-reporting
+ * properties follow the standard.
  * Present_Value is a {@link
  * BACnetValue.Real} for analog objects, a {@link BACnetValue.Enumerated} 0 (inactive) or 1 (active)
  * for binary objects, and a {@link BACnetValue.Unsigned} in 1..Number_Of_States for multi-state objects.
@@ -53,18 +69,30 @@ public final class LocalObject {
     public static final Set<ObjectType> SUPPORTED_TYPES = Set.of(ObjectType.ANALOG_INPUT, ObjectType.ANALOG_OUTPUT,
             ObjectType.ANALOG_VALUE, ObjectType.BINARY_INPUT, ObjectType.BINARY_OUTPUT, ObjectType.BINARY_VALUE,
             ObjectType.MULTI_STATE_INPUT, ObjectType.MULTI_STATE_OUTPUT, ObjectType.MULTI_STATE_VALUE,
-            ObjectType.FILE, ObjectType.TREND_LOG);
+            ObjectType.FILE, ObjectType.TREND_LOG, ObjectType.TREND_LOG_MULTIPLE, ObjectType.NOTIFICATION_CLASS,
+            ObjectType.EVENT_ENROLLMENT, ObjectType.EVENT_LOG, ObjectType.ALERT_ENROLLMENT,
+            ObjectType.NOTIFICATION_FORWARDER, ObjectType.SCHEDULE, ObjectType.CALENDAR);
 
-    /** Default Buffer_Size of a Trend Log, in records. */
+    /** Default Buffer_Size of a Trend Log, a Trend Log Multiple or an Event Log, in records. */
     public static final int DEFAULT_BUFFER_SIZE = 1_000;
+    /** The smallest Buffer_Size of an Event Log, in records: some are for the records about the log itself. */
+    public static final int MIN_EVENT_LOG_BUFFER_SIZE = 4;
 
     /**
-     * Event reporting of an analog, binary or multi-state object, driven by the application
-     * ({@code BACnetServer.setEventState}): the object gains Event_Enable, Acked_Transitions, Notify_Type,
+     * Event reporting of an analog, binary or multi-state object, or of an Event Enrollment. An event algorithm
+     * ({@link Builder#outOfRange}, {@link Builder#changeOfState}, {@link Builder#commandFailure},
+     * {@link Builder#eventParameters}) computes the state; without one, the application sets it with
+     * {@link BACnetServer#setEventState}. The object gains Event_Enable, Acked_Transitions, Notify_Type,
      * Event_Time_Stamps, Notification_Class and Event_Detection_Enable, and is reported by GetEventInformation,
-     * GetAlarmSummary and GetEnrollmentSummary and acknowledged with AcknowledgeAlarm. The server runs no event
-     * algorithm and sends no event notification: the application decides the event state. There are no Notification
-     * Class objects: the priorities and the transitions that need an acknowledgement are given here.
+     * GetAlarmSummary and GetEnrollmentSummary and acknowledged with AcknowledgeAlarm.
+     *
+     * <p>The server sends event notifications when it has the {@linkplain LocalObject#notificationClass Notification
+     * Class object} with the number {@code notificationClass}: this object holds the recipients, and its priorities and
+     * its Ack_Required replace the values given here. Without this object the values given here apply, and the server
+     * sends nothing.
+     *
+     * <p>A fault goes first: while the {@linkplain BACnetServer#setReliability reliability} is not 0, Event_State is
+     * {@code fault}. It goes back to {@code normal} when the reliability is 0 again.
      *
      * @param notificationClass   Notification_Class (0..4294967295)
      * @param notifyType          Notify_Type: alarm or event
@@ -116,6 +144,21 @@ public final class LocalObject {
         }
 
         /**
+         * Reporting for an {@linkplain LocalObject#alertEnrollment Alert Enrollment}: Notify_Type event, no
+         * acknowledgement.
+         *
+         * @param notificationClass the Notification_Class, 0 to 4294967295
+         * @param priority          the priority of an alert, 0 to 255, when the server has no Notification Class object
+         *                          with this number
+         * @return the event reporting
+         * @throws IllegalArgumentException if a number is out of range
+         */
+        public static EventReporting alerts(long notificationClass, int priority) {
+            return new EventReporting(notificationClass, NotifyType.EVENT, EventType.EXTENDED, EventTransitions.ALL,
+                    EventTransitions.NONE, priority, priority, priority);
+        }
+
+        /**
          * The priorities in transition order: to-offnormal, to-fault, to-normal.
          *
          * @return the three priorities
@@ -128,7 +171,7 @@ public final class LocalObject {
     /**
      * The out-of-range event algorithm of an analog object with {@link EventReporting}: the server evaluates
      * Present_Value against the limits and sets Event_State itself (the application can still force it with
-     * {@code BACnetServer.setEventState}). No event notification is sent.
+     * {@code BACnetServer.setEventState}).
      *
      * @param highLimit        High_Limit: Present_Value above it is high-limit
      * @param lowLimit         Low_Limit: Present_Value below it is low-limit (not above the high limit)
@@ -161,9 +204,43 @@ public final class LocalObject {
             if (deadband < 0) {
                 throw new IllegalArgumentException("deadband must not be negative");
             }
-            if (timeDelaySeconds < 0 || timeDelaySeconds > MAX_TIME_DELAY) {
-                throw new IllegalArgumentException("time delay out of range 0.." + MAX_TIME_DELAY);
+            checkTimeDelay(timeDelaySeconds);
+        }
+    }
+
+    /**
+     * The change-of-state event algorithm of a binary input or value or of a multi-state input or value with
+     * {@link EventReporting}: the object is {@code offnormal} while its Present_Value is an alarm value.
+     *
+     * @param alarmValues      Alarm_Value of a binary object: exactly one value, 0 (inactive) or 1 (active).
+     *                         Alarm_Values of a multi-state object: states from 1 to the number of states
+     * @param faultValues      Fault_Values of a multi-state object: states that set the Reliability to
+     *                         multi-state-fault and the event state to {@code fault}. No state is in both lists.
+     *                         Empty for a binary object
+     * @param timeDelaySeconds Time_Delay in seconds, 0 to {@value OutOfRange#MAX_TIME_DELAY}: the condition must hold
+     *                         this long (the server checks once a second)
+     */
+    public record ChangeOfState(List<Integer> alarmValues, List<Integer> faultValues, long timeDelaySeconds) {
+
+        /**
+         * Checks the components. The object checks the states when it is built.
+         *
+         * @throws NullPointerException     if a list or an element is {@code null}
+         * @throws IllegalArgumentException if a state is in both lists, or the time delay is out of range
+         */
+        public ChangeOfState {
+            alarmValues = List.copyOf(alarmValues);
+            faultValues = List.copyOf(faultValues);
+            if (alarmValues.stream().anyMatch(faultValues::contains)) {
+                throw new IllegalArgumentException("a state is an alarm value or a fault value, not both");
             }
+            checkTimeDelay(timeDelaySeconds);
+        }
+    }
+
+    private static void checkTimeDelay(long seconds) {
+        if (seconds < 0 || seconds > OutOfRange.MAX_TIME_DELAY) {
+            throw new IllegalArgumentException("time delay out of range 0.." + OutOfRange.MAX_TIME_DELAY);
         }
     }
 
@@ -228,13 +305,34 @@ public final class LocalObject {
     private final int bufferSize;
     private final boolean stopWhenFull;
     private final OutOfRange outOfRange;
-    private final ObjectIdentifier logObject;
-    private final PropertyIdentifier logProperty;
+    private final ChangeOfState changeOfState;
+    private final Long commandFailureTimeDelay;
+    private final Long timeDelayNormal;
+    private final DeviceObjectPropertyReference monitored;
+    private final EventParameter eventParameters;
+    private final FaultParameter faultParameters;
+    private final List<DeviceObjectPropertyReference> logMembers;
     private final Duration logInterval;
+    private final boolean logsChanges;
+    private final Float logCovIncrement;
     private final boolean alignIntervals;
     private final Duration intervalOffset;
     private final LocalDateTime startTime;
     private final LocalDateTime stopTime;
+    private final List<Integer> notificationPriorities;
+    private final EventTransitions notificationAckRequired;
+    private final List<Destination> recipients;
+    private final Long processIdentifierFilter;
+    private final boolean localEventsOnly;
+    private final BACnetValue scheduleDefault;
+    private final List<DailySchedule> weeklySchedule;
+    private final List<SpecialEvent> exceptionSchedule;
+    private final DateRange effectivePeriod;
+    private final List<DeviceObjectPropertyReference> scheduleTargets;
+    private final Priority priorityForWriting;
+    private final Priority highestPriorityForWriting;
+    private final Boolean writeEveryScheduledAction;
+    private final List<CalendarEntry> dateList;
     private final List<Property> addedProperties;
 
     private LocalObject(Builder b) {
@@ -261,13 +359,35 @@ public final class LocalObject {
         this.bufferSize = b.bufferSize;
         this.stopWhenFull = b.stopWhenFull;
         this.outOfRange = b.outOfRange;
-        this.logObject = b.logObject;
-        this.logProperty = b.logProperty;
+        this.changeOfState = b.changeOfState;
+        this.commandFailureTimeDelay = b.commandFailureTimeDelay;
+        this.timeDelayNormal = b.timeDelayNormal;
+        this.monitored = b.monitored;
+        this.eventParameters = b.eventParameters;
+        this.faultParameters = b.faultParameters;
+        this.logMembers = b.logMembers;
         this.logInterval = b.logInterval;
+        this.logsChanges = b.logsChanges;
+        this.logCovIncrement = b.logCovIncrement;
         this.alignIntervals = b.alignIntervals;
         this.intervalOffset = b.intervalOffset;
         this.startTime = b.startTime;
         this.stopTime = b.stopTime;
+        this.notificationPriorities = b.notificationPriorities;
+        this.notificationAckRequired = b.notificationAckRequired;
+        this.recipients = b.recipients;
+        this.processIdentifierFilter = b.processIdentifierFilter;
+        this.localEventsOnly = b.localEventsOnly;
+        this.scheduleDefault = b.scheduleDefault;
+        this.weeklySchedule = b.weeklySchedule;
+        this.exceptionSchedule = b.exceptionSchedule;
+        this.effectivePeriod = b.effectivePeriod;
+        this.scheduleTargets = b.scheduleTargets;
+        this.priorityForWriting = b.priorityForWriting;
+        this.highestPriorityForWriting = b.highestPriorityForWriting != null ? b.highestPriorityForWriting
+                : b.priorityForWriting;
+        this.writeEveryScheduledAction = b.writeEveryScheduledAction;
+        this.dateList = b.dateList;
         this.addedProperties = List.copyOf(b.addedProperties.values());
     }
 
@@ -416,8 +536,26 @@ public final class LocalObject {
     }
 
     /**
-     * A Trend Log object: a circular buffer of {@link Builder#bufferSize(int)} records the application adds with
-     * {@code BACnetServer.logRecord}, read with ReadRange.
+     * A Trend Log object: a circular buffer of {@link Builder#bufferSize(int)} records with the values of one property,
+     * read with ReadRange. There are four ways to fill it:
+     *
+     * <table class="striped">
+     * <caption>Who adds a record, and when</caption>
+     * <thead><tr><th scope="col">Way</th><th scope="col">Options</th><th scope="col">Records</th></tr></thead>
+     * <tbody>
+     * <tr><th scope="row">The application</th><td>none</td><td>each {@code BACnetServer.logRecord}</td></tr>
+     * <tr><th scope="row">Polled</th><td>{@link Builder#logDeviceObjectProperty(ObjectIdentifier, PropertyIdentifier)
+     * logDeviceObjectProperty} and {@link Builder#logInterval logInterval}</td><td>one in each interval</td></tr>
+     * <tr><th scope="row">Change of value</th><td>{@code logDeviceObjectProperty} and {@link Builder#logChanges()
+     * logChanges}</td><td>one for each change of the value or of the Status_Flags</td></tr>
+     * <tr><th scope="row">Triggered</th><td>{@code logDeviceObjectProperty} only</td><td>one for each write of Trigger
+     * by a client</td></tr>
+     * </tbody>
+     * </table>
+     *
+     * <p>The application can add records in each case. A client changes Enable, the interval, the size and the other
+     * control properties only when the {@link WritePolicy} permits it. After a restart, the log has its newest records
+     * again when the server has a {@link StateStore}, and is empty otherwise.
      *
      * @param instance the instance, 0 to 4194302
      * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
@@ -426,6 +564,219 @@ public final class LocalObject {
      */
     public static Builder trendLog(int instance, String name) {
         return new Builder(ObjectType.TREND_LOG, instance, name);
+    }
+
+    /**
+     * A Trend Log Multiple object: it logs several properties together. Each record has one time and one entry for each
+     * {@linkplain Builder#logMembers member}, in their order. A client reads it with ReadRange.
+     *
+     * {@snippet class=JavadocSnippetsTest region=trend-log-multiple}
+     *
+     * <p>With a {@linkplain Builder#logInterval log interval} the server adds a record in each interval; without one, it
+     * adds a record each time that a client writes Trigger. The application can add records too. Change-of-value logging
+     * does not exist for this type.
+     *
+     * <h4>A member that cannot be read</h4>
+     * Its entry holds the class and the code of the error, and the other entries keep their values. The value of a member
+     * on another device comes with ReadProperty, and the record waits for it for at most five seconds: then the entry
+     * holds {@code communication/timeout}, or {@code communication/unknown-device} when the device was not found. The log
+     * takes no other sample while it waits.
+     *
+     * <h4>What a client can change</h4>
+     * When the {@link WritePolicy} permits it: Enable, Logging_Type (polled or triggered), Log_Interval, Start_Time,
+     * Stop_Time, Stop_When_Full, Buffer_Size, Record_Count, Trigger and the members. Other members, another Buffer_Size
+     * and a Record_Count of 0 empty the log. A client can log each property of this server that it can read. It can log a
+     * property of another device only with {@link BACnetServer.Builder#allowRemoteLogMembers}.
+     *
+     * <p>After a restart, the log has its newest records again when the server has a {@link StateStore}, unless the
+     * application gave it other members.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder trendLogMultiple(int instance, String name) {
+        return new Builder(ObjectType.TREND_LOG_MULTIPLE, instance, name);
+    }
+
+    /**
+     * A Notification Class object: who receives the event notifications of the objects that name its number, with
+     * which priority, and which transitions need an acknowledgement. Its number (Notification_Class) is its instance;
+     * an object names it with {@link EventReporting#notificationClass()}.
+     *
+     * <p>A network client changes Recipient_List, Priority and Ack_Required only when the {@link WritePolicy} or the
+     * {@link ListElementPolicy} permits it. BACnet/IP does not authenticate a recipient: whoever can write the list
+     * receives the alarms.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder notificationClass(int instance, String name) {
+        return new Builder(ObjectType.NOTIFICATION_CLASS, instance, name);
+    }
+
+    /**
+     * An Event Enrollment object: it applies an event algorithm to a property of another object of this server, and
+     * reports with an event state of its own. Use it for an object without an event algorithm, or for a second alarm
+     * on the same property.
+     *
+     * <p>It needs {@link Builder#eventReporting}, {@link Builder#monitors} and {@link Builder#eventParameters}. When
+     * the property does not exist, or does not have the datatype of the algorithm, the Reliability of the object is
+     * configuration-error and its event state is {@code fault}. A fault of the monitored object is a fault here too.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder eventEnrollment(int instance, String name) {
+        return new Builder(ObjectType.EVENT_ENROLLMENT, instance, name);
+    }
+
+    /**
+     * An Alert Enrollment object: it sends the alerts that the application issues with
+     * {@link BACnetServer#issueAlert}. An alert is information without a state; for an alarm, use event reporting on
+     * the object, or an {@linkplain #eventEnrollment Event Enrollment}.
+     *
+     * <p>It needs {@link Builder#eventReporting} with the event type extended:
+     * {@link EventReporting#alerts EventReporting.alerts(..)} gives it. The recipients are those of its Notification
+     * Class. Event_State is always normal.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder alertEnrollment(int instance, String name) {
+        return new Builder(ObjectType.ALERT_ENROLLMENT, instance, name);
+    }
+
+    /**
+     * An Event Log object: it keeps the event notifications of this server and those that other devices send to it. A
+     * client reads it with ReadRange.
+     *
+     * <p>The buffer holds {@link Builder#bufferSize} records of up to about 1500 octets each. After a restart, the log
+     * has its newest records again when the server has a {@link StateStore}, and is empty otherwise. A full log drops its oldest record, or stops when {@link Builder#stopWhenFull} is set.
+     * The time of a record is the time at which this server logged it.
+     *
+     * <p>With this object the server answers the event notifications of every device that it serves. BACnet/IP does not
+     * authenticate the sender, so a record from another device proves nothing. Use {@link Builder#localEventsOnly} to
+     * log the events of this server only, and {@link BACnetServer.Builder#peerFilter} to choose the senders.
+     *
+     * <p>A network client enables, empties or configures the log only when the {@link WritePolicy} permits it.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder eventLog(int instance, String name) {
+        return new Builder(ObjectType.EVENT_LOG, instance, name);
+    }
+
+    /**
+     * A Notification Forwarder object: it sends the event notifications that this server receives to its own
+     * recipients. The other devices then need one recipient only, and an operator station subscribes in one place.
+     *
+     * <p>There are two lists. {@linkplain Builder#recipients Recipient_List} holds permanent recipients.
+     * Subscribed_Recipients starts empty: a client adds itself for a time of 1 to 10080 minutes and does it again
+     * before the time ends. A forwarded notification keeps its content, also the device that made it: a recipient
+     * acknowledges an alarm to that device. The process identifier becomes the one of the recipient.
+     *
+     * <p>To pass on the events of this server too, put its own Device object in the recipients of the
+     * {@linkplain #notificationClass Notification Class}.
+     *
+     * <p>Security: BACnet/IP does not authenticate a sender. A forwarder passes on what it receives, so a forged
+     * notification reaches its recipients. Choose the senders with {@link BACnetServer.Builder#peerFilter}. A network
+     * client changes the two lists only when the {@link WritePolicy} or the {@link ListElementPolicy} permits it.
+     *
+     * <p>The server makes no loop with broadcasts: it does not forward a notification that every network received, nor
+     * send one back as a broadcast to the network that it came from. It does not forward the same notification twice
+     * within 10 seconds.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder notificationForwarder(int instance, String name) {
+        return new Builder(ObjectType.NOTIFICATION_FORWARDER, instance, name);
+    }
+
+    /**
+     * A Schedule object: the server calculates its Present_Value from the time, and writes it to its members when it
+     * changes.
+     *
+     * {@snippet class=JavadocSnippetsTest region=schedule}
+     *
+     * <h4>The value</h4>
+     * On a date outside the {@linkplain Builder#effectivePeriod effective period}, the value is the
+     * {@linkplain Builder#scheduleDefault default}. On any other date, the server takes the first of these that has a
+     * value:
+     * <ol>
+     *   <li>the special events of today in the {@linkplain Builder#exceptionSchedule exception schedule}: the one with
+     *       the lowest priority number, then the one with the lowest index;</li>
+     *   <li>the {@linkplain Builder#weeklySchedule weekly schedule} of today;</li>
+     *   <li>the default.</li>
+     * </ol>
+     * The value of a list of time values is the one with the latest time that is not after now. There is no value
+     * before the first time, when that value is {@link BACnetValue.Null}, or from the day before: put a time value at
+     * 00:00 for a value that starts with the day.
+     *
+     * <p>The server calculates the value once each second. So a change of the clock or of daylight saving time has its
+     * effect within one second, and the server does not make up for the times that a jump of the clock skipped.
+     *
+     * <h4>The members</h4>
+     * The server writes the value to each {@linkplain Builder#scheduleTargets member} with the
+     * {@linkplain Builder#priorityForWriting priority for writing}: when the value changes, after
+     * {@link BACnetServer#start()}, and when the member is new. {@link BACnetValue.Null} releases the priority of a
+     * commandable property. A member that is not commandable keeps its value then. A member that fails does not stop the
+     * others: the Reliability becomes configuration-error (the member refuses the value) or communication-failure (its
+     * device does not answer), and the server tries again. A Calendar that does not exist, or values of different
+     * datatypes, also give configuration-error.
+     *
+     * <p>A priority for writing that changes, or a member that leaves the list, leaves the last value in the priority
+     * array of the member. Write {@link BACnetValue.Null} there if it has to go.
+     *
+     * <h4>What the network can change</h4>
+     * With the {@link WritePolicy}, a client writes the whole configuration. A client that adds a member needs the
+     * policy to permit two things: the write to the schedule, and a write of its own to the new member. The priority
+     * stays between {@link Builder#highestPriorityForWriting} and 16. A member on another device needs
+     * {@link BACnetServer.Builder#allowRemoteScheduleTargets}. Present_Value is writable while Out_Of_Service is TRUE:
+     * the server then writes it to the members, and calculates nothing.
+     *
+     * <p>{@link BACnetServer#setProperty} changes the configuration at run time, and
+     * {@link BACnetServer.Builder#scheduledWriteListener} tells about each write. With a {@link StateStore}, the
+     * configuration survives a restart.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder schedule(int instance, String name) {
+        return new Builder(ObjectType.SCHEDULE, instance, name);
+    }
+
+    /**
+     * A Calendar object: a list of dates, such as public holidays. Its Present_Value is {@code true} on a date that an
+     * entry of its {@linkplain Builder#dateList date list} matches, by the clock of the server. A special event of a
+     * {@linkplain #schedule Schedule object} of this server can refer to it.
+     *
+     * <p>A network client changes the list with WriteProperty when the {@link WritePolicy} permits it, and with
+     * AddListElement and RemoveListElement when the {@link ListElementPolicy} permits it. The application changes it
+     * with {@link BACnetServer#setProperty}.
+     *
+     * @param instance the instance, 0 to 4194302
+     * @param name     the Object_Name, not empty, at most {@value #MAX_TEXT} characters
+     * @return a builder of the object
+     * @throws IllegalArgumentException if the instance is out of range, or the name is empty or too long
+     */
+    public static Builder calendar(int instance, String name) {
+        return new Builder(ObjectType.CALENDAR, instance, name);
     }
 
     /**
@@ -618,7 +969,7 @@ public final class LocalObject {
     }
 
     /**
-     * Buffer_Size of a Trend Log, in records.
+     * Buffer_Size of a Trend Log or an Event Log, in records.
      *
      * @return the number of records
      */
@@ -627,7 +978,7 @@ public final class LocalObject {
     }
 
     /**
-     * Stop_When_Full of a Trend Log: a full log refuses new records instead of overwriting the oldest.
+     * Stop_When_Full of a Trend Log or an Event Log: a full log keeps its records instead of overwriting the oldest.
      *
      * @return {@code true} if a full log refuses new records
      */
@@ -645,25 +996,109 @@ public final class LocalObject {
     }
 
     /**
-     * The local object a polled or triggered Trend Log samples (Log_DeviceObjectProperty), if any.
+     * The change-of-state algorithm of a binary or multi-state point, if any.
      *
-     * @return the object, or empty
+     * @return the algorithm, or empty
+     */
+    public Optional<ChangeOfState> changeOfState() {
+        return Optional.ofNullable(changeOfState);
+    }
+
+    /**
+     * Time_Delay of the command-failure algorithm of an output, if it has this algorithm.
+     *
+     * @return the time delay in seconds, or empty
+     */
+    public OptionalLong commandFailureTimeDelay() {
+        return commandFailureTimeDelay == null ? OptionalLong.empty() : OptionalLong.of(commandFailureTimeDelay);
+    }
+
+    /**
+     * Time_Delay_Normal of a point with an event algorithm, if set.
+     *
+     * @return the time delay in seconds, or empty: Time_Delay applies
+     */
+    public OptionalLong timeDelayNormal() {
+        return timeDelayNormal == null ? OptionalLong.empty() : OptionalLong.of(timeDelayNormal);
+    }
+
+    /**
+     * Object_Property_Reference of an Event Enrollment.
+     *
+     * @return the monitored property, or empty for another object
+     */
+    public Optional<DeviceObjectPropertyReference> monitored() {
+        return Optional.ofNullable(monitored);
+    }
+
+    /**
+     * Event_Parameters of an Event Enrollment: the event algorithm.
+     *
+     * @return the parameters, or empty for another object
+     */
+    public Optional<EventParameter> eventParameters() {
+        return Optional.ofNullable(eventParameters);
+    }
+
+    /**
+     * Fault_Parameters of an Event Enrollment: the fault algorithm.
+     *
+     * @return the parameters, or empty if not set
+     */
+    public Optional<FaultParameter> faultParameters() {
+        return Optional.ofNullable(faultParameters);
+    }
+
+    /**
+     * The properties that a Trend Log or a Trend Log Multiple samples (Log_DeviceObjectProperty), in the order of the
+     * entries of a record. A Trend Log has one at most.
+     *
+     * @return the properties; empty when only the application adds records
+     */
+    public List<DeviceObjectPropertyReference> logMembers() {
+        return logMembers;
+    }
+
+    /**
+     * The object that a Trend Log samples (Log_DeviceObjectProperty), if any.
+     *
+     * @return the object, or empty; always empty for a Trend Log Multiple, which has {@link #logMembers()}
      */
     public Optional<ObjectIdentifier> logObject() {
-        return Optional.ofNullable(logObject);
+        return logMembers.stream().filter(m -> isTrendLog()).findFirst()
+                .map(DeviceObjectPropertyReference::objectIdentifier);
     }
 
     /**
-     * The property of {@link #logObject()} the Trend Log samples.
+     * The property of {@link #logObject()} that a Trend Log samples.
      *
-     * @return the property, or empty
+     * @return the property, or empty; always empty for a Trend Log Multiple, which has {@link #logMembers()}
      */
     public Optional<PropertyIdentifier> logProperty() {
-        return Optional.ofNullable(logProperty);
+        return logMembers.stream().filter(m -> isTrendLog()).findFirst()
+                .map(DeviceObjectPropertyReference::propertyIdentifier);
     }
 
     /**
-     * Log_Interval of a polled Trend Log, if any (a multiple of 10 ms, at least one second).
+     * Whether a Trend Log records the changes of its property (Logging_Type cov).
+     *
+     * @return {@code true} after {@link Builder#logChanges()}
+     */
+    public boolean logsChanges() {
+        return logsChanges;
+    }
+
+    /**
+     * Client_COV_Increment of a Trend Log that records the changes: how much a REAL value has to change.
+     *
+     * @return the increment; empty for the COV_Increment of the logged object
+     */
+    public Optional<Float> logCovIncrement() {
+        return Optional.ofNullable(logCovIncrement);
+    }
+
+    /**
+     * Log_Interval of a polled Trend Log or Trend Log Multiple, if any (a multiple of 10 ms, at least one second).
      *
      * @return the interval, or empty
      */
@@ -672,7 +1107,7 @@ public final class LocalObject {
     }
 
     /**
-     * Align_Intervals of a polled Trend Log: samples fall on multiples of the interval from midnight.
+     * Align_Intervals of a polled log: samples fall on multiples of the interval from midnight.
      *
      * @return {@code true} if the samples are aligned
      */
@@ -681,7 +1116,7 @@ public final class LocalObject {
     }
 
     /**
-     * Interval_Offset of a polled Trend Log (zero when not set).
+     * Interval_Offset of a polled log (zero when not set).
      *
      * @return the offset
      */
@@ -690,7 +1125,7 @@ public final class LocalObject {
     }
 
     /**
-     * Start_Time of a sampling Trend Log, if set: nothing is logged before it.
+     * Start_Time of a sampling Trend Log, a Trend Log Multiple or an Event Log, if set: nothing is logged before it.
      *
      * @return the start time, or empty
      */
@@ -699,12 +1134,138 @@ public final class LocalObject {
     }
 
     /**
-     * Stop_Time of a sampling Trend Log, if set: nothing is logged after it.
+     * Stop_Time of a sampling Trend Log, a Trend Log Multiple or an Event Log, if set: nothing is logged after it.
      *
      * @return the stop time, or empty
      */
     public Optional<LocalDateTime> stopTime() {
         return Optional.ofNullable(stopTime);
+    }
+
+    /**
+     * Priority of a Notification Class: of the to-offnormal, to-fault and to-normal transitions.
+     *
+     * @return the three priorities, 0 (the most urgent) to 255
+     */
+    public List<Integer> notificationPriorities() {
+        return notificationPriorities;
+    }
+
+    /**
+     * Ack_Required of a Notification Class: the transitions that need an acknowledgement.
+     *
+     * @return the transitions; default none
+     */
+    public EventTransitions notificationAckRequired() {
+        return notificationAckRequired;
+    }
+
+    /**
+     * The first Recipient_List of a Notification Class or a Notification Forwarder.
+     *
+     * @return the recipients, in an unmodifiable list; default empty
+     */
+    public List<Destination> recipients() {
+        return recipients;
+    }
+
+    /**
+     * Process_Identifier_Filter of a Notification Forwarder.
+     *
+     * @return the only process identifier that it forwards, or empty: it forwards all
+     */
+    public OptionalLong processIdentifierFilter() {
+        return processIdentifierFilter == null ? OptionalLong.empty() : OptionalLong.of(processIdentifierFilter);
+    }
+
+    /**
+     * Whether an Event Log or a Notification Forwarder takes the events of this server only.
+     *
+     * @return {@code true} if it takes nothing from other devices; default {@code false}
+     */
+    public boolean localEventsOnly() {
+        return localEventsOnly;
+    }
+
+    /**
+     * The first Schedule_Default of a Schedule.
+     *
+     * @return the value; default {@link BACnetValue.Null}
+     */
+    public BACnetValue scheduleDefault() {
+        return scheduleDefault;
+    }
+
+    /**
+     * The first Weekly_Schedule of a Schedule.
+     *
+     * @return the seven days, Monday first, in an unmodifiable list; default seven days without a time value
+     */
+    public List<DailySchedule> weeklySchedule() {
+        return weeklySchedule;
+    }
+
+    /**
+     * The first Exception_Schedule of a Schedule.
+     *
+     * @return the special events, in an unmodifiable list; default empty
+     */
+    public List<SpecialEvent> exceptionSchedule() {
+        return exceptionSchedule;
+    }
+
+    /**
+     * The first Effective_Period of a Schedule.
+     *
+     * @return the period; default always: no field of the two dates is specified
+     */
+    public DateRange effectivePeriod() {
+        return effectivePeriod;
+    }
+
+    /**
+     * The first List_Of_Object_Property_References of a Schedule.
+     *
+     * @return the members, in an unmodifiable list; default empty
+     */
+    public List<DeviceObjectPropertyReference> scheduleTargets() {
+        return scheduleTargets;
+    }
+
+    /**
+     * The first Priority_For_Writing of a Schedule.
+     *
+     * @return the priority; default 16
+     */
+    public Priority priorityForWriting() {
+        return priorityForWriting;
+    }
+
+    /**
+     * The most urgent Priority_For_Writing that a network client can write to a Schedule.
+     *
+     * @return the priority; default the first Priority_For_Writing
+     */
+    public Priority highestPriorityForWriting() {
+        return highestPriorityForWriting;
+    }
+
+    /**
+     * The first Write_Every_Scheduled_Action of a Schedule.
+     *
+     * @return the value, or empty when the object does not have the property
+     */
+    public Optional<Boolean> writeEveryScheduledAction() {
+        return Optional.ofNullable(writeEveryScheduledAction);
+    }
+
+    /**
+     * The first Date_List of a Calendar.
+     *
+     * @return the entries, in an unmodifiable list; default empty
+     */
+    public List<CalendarEntry> dateList() {
+        return dateList;
     }
 
     /**
@@ -735,9 +1296,81 @@ public final class LocalObject {
     }
 
     /**
-     * An analog, binary or multi-state object (one with a Present_Value).
+     * Whether the object is a Trend Log Multiple.
      *
-     * @return {@code true} for an object with a Present_Value
+     * @return {@code true} for a Trend Log Multiple
+     */
+    public boolean isTrendLogMultiple() {
+        return type().equals(ObjectType.TREND_LOG_MULTIPLE);
+    }
+
+    /**
+     * An Event Enrollment object.
+     *
+     * @return {@code true} for an Event Enrollment object
+     */
+    public boolean isEventEnrollment() {
+        return type().equals(ObjectType.EVENT_ENROLLMENT);
+    }
+
+    /**
+     * An Alert Enrollment object.
+     *
+     * @return {@code true} for an Alert Enrollment object
+     */
+    public boolean isAlertEnrollment() {
+        return type().equals(ObjectType.ALERT_ENROLLMENT);
+    }
+
+    /**
+     * An Event Log object.
+     *
+     * @return {@code true} for an Event Log object
+     */
+    public boolean isEventLog() {
+        return type().equals(ObjectType.EVENT_LOG);
+    }
+
+    /**
+     * A Notification Forwarder object.
+     *
+     * @return {@code true} for a Notification Forwarder object
+     */
+    public boolean isNotificationForwarder() {
+        return type().equals(ObjectType.NOTIFICATION_FORWARDER);
+    }
+
+    /**
+     * A Notification Class object.
+     *
+     * @return {@code true} for a Notification Class object
+     */
+    public boolean isNotificationClass() {
+        return type().equals(ObjectType.NOTIFICATION_CLASS);
+    }
+
+    /**
+     * A Schedule object.
+     *
+     * @return {@code true} for a Schedule object
+     */
+    public boolean isSchedule() {
+        return type().equals(ObjectType.SCHEDULE);
+    }
+
+    /**
+     * A Calendar object.
+     *
+     * @return {@code true} for a Calendar object
+     */
+    public boolean isCalendar() {
+        return type().equals(ObjectType.CALENDAR);
+    }
+
+    /**
+     * An analog, binary or multi-state object: one with a Present_Value that the application or the network gives.
+     *
+     * @return {@code true} for an analog, binary or multi-state object
      */
     public boolean isPoint() {
         return isPoint(type());
@@ -855,6 +1488,21 @@ public final class LocalObject {
         private BACnetValue presentValue;
         private BACnetValue relinquishDefault;
         private int units = NO_UNITS;
+        private List<Integer> notificationPriorities = List.of(255, 255, 255);
+        private EventTransitions notificationAckRequired = EventTransitions.NONE;
+        private List<Destination> recipients = List.of();
+        private Long processIdentifierFilter;
+        private boolean localEventsOnly;
+        private BACnetValue scheduleDefault = BACnetValue.Null.INSTANCE;
+        private List<DailySchedule> weeklySchedule = Collections.nCopies(ScheduleRules.DAYS,
+                new DailySchedule(List.of()));
+        private List<SpecialEvent> exceptionSchedule = List.of();
+        private DateRange effectivePeriod = new DateRange(ANY_DATE, ANY_DATE);
+        private List<DeviceObjectPropertyReference> scheduleTargets = List.of();
+        private Priority priorityForWriting = Priority.LOWEST;
+        private Priority highestPriorityForWriting;
+        private Boolean writeEveryScheduledAction;
+        private List<CalendarEntry> dateList = List.of();
         private float covIncrement;
         private Float minPresValue;
         private Float maxPresValue;
@@ -871,9 +1519,16 @@ public final class LocalObject {
         private int bufferSize = DEFAULT_BUFFER_SIZE;
         private boolean stopWhenFull;
         private OutOfRange outOfRange;
-        private ObjectIdentifier logObject;
-        private PropertyIdentifier logProperty;
+        private ChangeOfState changeOfState;
+        private Long commandFailureTimeDelay;
+        private Long timeDelayNormal;
+        private DeviceObjectPropertyReference monitored;
+        private EventParameter eventParameters;
+        private FaultParameter faultParameters;
+        private List<DeviceObjectPropertyReference> logMembers = List.of();
         private Duration logInterval;
+        private boolean logsChanges;
+        private Float logCovIncrement;
         private boolean alignIntervals;
         private Duration intervalOffset;
         private LocalDateTime startTime;
@@ -897,6 +1552,15 @@ public final class LocalObject {
             return s;
         }
 
+        private boolean isLog() {
+            return isTrend() || identifier.type().equals(ObjectType.EVENT_LOG);
+        }
+
+        private boolean isTrend() {
+            return identifier.type().equals(ObjectType.TREND_LOG)
+                    || identifier.type().equals(ObjectType.TREND_LOG_MULTIPLE);
+        }
+
         private void requireType(boolean ok, String what) {
             if (!ok) {
                 throw new IllegalArgumentException(what + " does not apply to " + identifier.type().name());
@@ -916,15 +1580,16 @@ public final class LocalObject {
         }
 
         /**
-         * Event reporting driven by the application (analog, binary and multi-state objects), see
-         * {@link EventReporting}.
+         * Event reporting of an analog, binary or multi-state object, an Event Enrollment or an Alert Enrollment, see
+         * {@link EventReporting}. Without an event algorithm, the application sets the event state.
          *
          * @param reporting the event reporting
          * @return this builder
          * @throws IllegalArgumentException if the option does not apply to this object type
          */
         public Builder eventReporting(EventReporting reporting) {
-            requireType(isPoint(identifier.type()), "event reporting");
+            requireType(isPoint(identifier.type()) || identifier.type().equals(ObjectType.EVENT_ENROLLMENT)
+                    || identifier.type().equals(ObjectType.ALERT_ENROLLMENT), "event reporting");
             this.eventReporting = Objects.requireNonNull(reporting, "reporting");
             return this;
         }
@@ -945,11 +1610,12 @@ public final class LocalObject {
         }
 
         /**
-         * The local object and property a Trend Log samples (Log_DeviceObjectProperty): with
-         * {@link #logInterval(Duration)} it is polled by the server, without it the log is triggered (the network
-         * writes Trigger, or the application adds records). Only objects of the same server can be logged; the
-         * property must hold a boolean, real, enumerated, unsigned, signed, bit string or NULL value, else the log
-         * records a failure.
+         * The object and the property of this server that a Trend Log samples (Log_DeviceObjectProperty). With
+         * {@link #logInterval(Duration)} the server polls it, with {@link #logChanges()} it records each change, and
+         * without one of them the log is triggered: a client writes Trigger, or the application adds records.
+         *
+         * <p>The property must hold a boolean, real, enumerated, unsigned, signed, bit string or NULL value. For another
+         * value, or for a property that does not exist, the log records a failure.
          *
          * @param object   an object of the same server
          * @param property the property to log
@@ -957,16 +1623,93 @@ public final class LocalObject {
          * @throws IllegalArgumentException if the option does not apply to this object type
          */
         public Builder logDeviceObjectProperty(ObjectIdentifier object, PropertyIdentifier property) {
+            return logDeviceObjectProperty(reference(object, property));
+        }
+
+        /**
+         * As {@link #logDeviceObjectProperty(ObjectIdentifier, PropertyIdentifier)}, for an element of an array or a
+         * property of another device. Such a property needs {@link BACnetServer.Builder#allowRemoteLogMembers}, checked
+         * when the object is added, and a log interval or a trigger: change-of-value logging is for this server only.
+         *
+         * @param reference the property; without a device identifier, a property of this server
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder logDeviceObjectProperty(DeviceObjectPropertyReference reference) {
             requireType(identifier.type().equals(ObjectType.TREND_LOG), "log device object property");
-            this.logObject = Objects.requireNonNull(object, "object");
-            this.logProperty = Objects.requireNonNull(property, "property");
+            this.logMembers = List.of(reference);
+            return this;
+        }
+
+        private static DeviceObjectPropertyReference reference(ObjectIdentifier object, PropertyIdentifier property) {
+            return new DeviceObjectPropertyReference(object, property, Optional.empty(), Optional.empty());
+        }
+
+        /**
+         * The members of a Trend Log Multiple (Log_DeviceObjectProperty): the properties that it logs together. They
+         * replace the ones given before. At most {@link ServerLimits#maxLogMembers()}, and no other device unless
+         * {@link BACnetServer.Builder#allowRemoteLogMembers} permits it; both are checked when the object is added. A
+         * member can hold the same values as the property of a {@linkplain #logDeviceObjectProperty Trend Log}.
+         *
+         * @param members the properties; without a device identifier, a property of this server
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder logMembers(List<DeviceObjectPropertyReference> members) {
+            requireType(identifier.type().equals(ObjectType.TREND_LOG_MULTIPLE), "log members");
+            this.logMembers = List.copyOf(members);
             return this;
         }
 
         /**
-         * Log_Interval of a polled Trend Log: a multiple of 10 ms, at least one second (and at least the server's
-         * {@link ServerLimits#minLogIntervalSeconds()}, checked when the object is added), at most one day. Needs
-         * {@link #logDeviceObjectProperty(ObjectIdentifier, PropertyIdentifier)}.
+         * Adds a property of this server to the {@linkplain #logMembers members} of a Trend Log Multiple.
+         *
+         * @param object   an object of the same server
+         * @param property the property to log
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder logMember(ObjectIdentifier object, PropertyIdentifier property) {
+            List<DeviceObjectPropertyReference> all = new ArrayList<>(logMembers);
+            all.add(reference(object, property));
+            return logMembers(all);
+        }
+
+        /**
+         * Makes a Trend Log record the changes of its property (Logging_Type cov) in place of polling it: the first
+         * value, each change of the value, and each change of the Status_Flags of the object. A REAL value has to change
+         * by the COV_Increment of the logged object. Needs a property of this server.
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder logChanges() {
+            requireType(identifier.type().equals(ObjectType.TREND_LOG), "log changes");
+            this.logsChanges = true;
+            return this;
+        }
+
+        /**
+         * As {@link #logChanges()}, with an increment of the log's own (Client_COV_Increment).
+         *
+         * @param increment how much a REAL value has to change, 0 or more; 0 records every change
+         * @return this builder
+         * @throws IllegalArgumentException if the increment is negative or not finite, or the option does not apply to
+         *                                  this object type
+         */
+        public Builder logChanges(float increment) {
+            if (!Float.isFinite(increment) || increment < 0) {
+                throw new IllegalArgumentException("log increment must be finite, 0 or more");
+            }
+            logChanges();
+            this.logCovIncrement = increment;
+            return this;
+        }
+
+        /**
+         * Log_Interval of a polled Trend Log or Trend Log Multiple: a multiple of 10 ms, at least one second (and at least the server's
+         * {@link ServerLimits#minLogIntervalSeconds()}, checked when the object is added), at most one day. A
+         * Trend Log needs {@link #logDeviceObjectProperty(ObjectIdentifier, PropertyIdentifier)}.
          *
          * @param interval the interval, a multiple of 10 ms, from 1 s to 1 day
          * @return this builder
@@ -974,7 +1717,7 @@ public final class LocalObject {
          *                                  type
          */
         public Builder logInterval(Duration interval) {
-            requireType(identifier.type().equals(ObjectType.TREND_LOG), "log interval");
+            requireType(isTrend(), "log interval");
             Objects.requireNonNull(interval, "interval");
             if (interval.compareTo(Duration.ofSeconds(1)) < 0 || interval.compareTo(Duration.ofDays(1)) > 0
                     || interval.toMillis() % 10 != 0 || interval.toNanos() % 1_000_000 != 0) {
@@ -992,7 +1735,7 @@ public final class LocalObject {
          * @throws IllegalArgumentException if the offset is not valid, or the option does not apply to this object type
          */
         public Builder alignIntervals(Duration offset) {
-            requireType(identifier.type().equals(ObjectType.TREND_LOG), "align intervals");
+            requireType(isTrend(), "align intervals");
             Objects.requireNonNull(offset, "offset");
             if (offset.isNegative() || offset.toMillis() % 10 != 0 || offset.toNanos() % 1_000_000 != 0) {
                 throw new IllegalArgumentException("interval offset must be a multiple of 10 ms, not negative");
@@ -1003,7 +1746,8 @@ public final class LocalObject {
         }
 
         /**
-         * Start_Time and Stop_Time of a sampling Trend Log (either may be {@code null}: unbounded).
+         * Start_Time and Stop_Time of a sampling Trend Log, a Trend Log Multiple or an Event Log (either may be
+         * {@code null}: unbounded).
          *
          * @param start the Start_Time, or {@code null} for no start
          * @param stop  the Stop_Time, or {@code null} for no stop
@@ -1012,12 +1756,376 @@ public final class LocalObject {
          *                                  type
          */
         public Builder logWindow(LocalDateTime start, LocalDateTime stop) {
-            requireType(identifier.type().equals(ObjectType.TREND_LOG), "log window");
+            requireType(isLog(), "log window");
             if (start != null && stop != null && start.isAfter(stop)) {
                 throw new IllegalArgumentException("start time after stop time");
             }
             this.startTime = start;
             this.stopTime = stop;
+            return this;
+        }
+
+        /**
+         * The change-of-state algorithm of a binary input, binary value, multi-state input or multi-state value: the
+         * object is in alarm while its Present_Value is an alarm value. Needs {@link #eventReporting}.
+         *
+         * @param algorithm the alarm values, the fault values and the time delay
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder changeOfState(ChangeOfState algorithm) {
+            requireType((isBinary(identifier.type()) || isMultiState(identifier.type()))
+                    && !isOutput(identifier.type()), "change-of-state algorithm");
+            this.changeOfState = Objects.requireNonNull(algorithm, "algorithm");
+            return this;
+        }
+
+        /**
+         * The command-failure algorithm of a binary output or a multi-state output: the object is in alarm while the
+         * feedback of the equipment differs from its Present_Value. The application gives the feedback with
+         * {@link BACnetServer#updateFeedbackValue}. Needs {@link #eventReporting}.
+         *
+         * @param timeDelaySeconds Time_Delay in seconds, 0 to {@value OutOfRange#MAX_TIME_DELAY}: the time that the
+         *                         equipment has to follow the command
+         * @return this builder
+         * @throws IllegalArgumentException if the time delay is out of range, or the option does not apply to this
+         *                                  object type
+         */
+        public Builder commandFailure(long timeDelaySeconds) {
+            requireType(identifier.type().equals(ObjectType.BINARY_OUTPUT)
+                    || identifier.type().equals(ObjectType.MULTI_STATE_OUTPUT), "command-failure algorithm");
+            checkTimeDelay(timeDelaySeconds);
+            this.commandFailureTimeDelay = timeDelaySeconds;
+            return this;
+        }
+
+        /**
+         * Time_Delay_Normal of a point with an event algorithm: how long the condition for the return to normal must
+         * hold. Default: the Time_Delay of the algorithm applies to both directions.
+         *
+         * @param seconds the time in seconds, 0 to {@value OutOfRange#MAX_TIME_DELAY}
+         * @return this builder
+         * @throws IllegalArgumentException if the time is out of range, or the option does not apply to this object
+         *                                  type
+         */
+        public Builder timeDelayNormal(long seconds) {
+            requireType(isPoint(identifier.type()) || identifier.type().equals(ObjectType.EVENT_ENROLLMENT),
+                    "time delay normal");
+            checkTimeDelay(seconds);
+            this.timeDelayNormal = seconds;
+            return this;
+        }
+
+        /**
+         * Object_Property_Reference of an Event Enrollment: the property that it monitors, in this server.
+         *
+         * @param object   the object, not an Event Enrollment. Add it before this one: with a state store, an alarm
+         *                 then waits for the first value after a restart
+         * @param property the property: for buffer-ready, the Log_Buffer of a Trend Log or an
+         *                 Event Log
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder monitors(ObjectIdentifier object, PropertyIdentifier property) {
+            requireType(identifier.type().equals(ObjectType.EVENT_ENROLLMENT), "monitors");
+            this.monitored = new DeviceObjectPropertyReference(Objects.requireNonNull(object, "object"),
+                    Objects.requireNonNull(property, "property"), Optional.empty(), Optional.empty());
+            return this;
+        }
+
+        /**
+         * Event_Parameters of an Event Enrollment: the event algorithm and its limits. The algorithms are
+         * change-of-bitstring, change-of-state, change-of-value, command-failure, floating-limit, out-of-range,
+         * unsigned-range, change-of-characterstring, change-of-status-flags and buffer-ready. The server checks the
+         * parameters when the object is added, and refuses another algorithm or a reference to another device.
+         *
+         * @param parameters the parameters
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder eventParameters(EventParameter parameters) {
+            requireType(identifier.type().equals(ObjectType.EVENT_ENROLLMENT), "event parameters");
+            this.eventParameters = Objects.requireNonNull(parameters, "parameters");
+            return this;
+        }
+
+        /**
+         * Fault_Parameters of an Event Enrollment: when the monitored value is a fault. The algorithms are
+         * fault-characterstring, fault-state, fault-status-flags and fault-out-of-range. The server checks the
+         * parameters when the object is added. Default: no fault algorithm.
+         *
+         * @param parameters the parameters
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder faultParameters(FaultParameter parameters) {
+            requireType(identifier.type().equals(ObjectType.EVENT_ENROLLMENT), "fault parameters");
+            this.faultParameters = Objects.requireNonNull(parameters, "parameters");
+            return this;
+        }
+
+        /**
+         * Priority of a Notification Class. The priority also gives the network priority of the notification: 0 to 63
+         * life safety, 64 to 127 critical equipment, 128 to 191 urgent, 192 to 255 normal. Default 255 for each.
+         *
+         * @param toOffnormal the priority of a transition to an offnormal state, 0 to 255
+         * @param toFault     the priority of a transition to fault, 0 to 255
+         * @param toNormal    the priority of a transition to normal, 0 to 255
+         * @return this builder
+         * @throws IllegalArgumentException if a priority is out of range, or the option does not apply to this object
+         *                                  type
+         */
+        public Builder priorities(int toOffnormal, int toFault, int toNormal) {
+            requireType(identifier.type().equals(ObjectType.NOTIFICATION_CLASS), "priorities");
+            for (int p : new int[] {toOffnormal, toFault, toNormal}) {
+                if (p < 0 || p > 0xFF) {
+                    throw new IllegalArgumentException("priority out of range 0..255: " + p);
+                }
+            }
+            this.notificationPriorities = List.of(toOffnormal, toFault, toNormal);
+            return this;
+        }
+
+        /**
+         * Ack_Required of a Notification Class: the transitions that need an acknowledgement. Default none.
+         *
+         * @param transitions the transitions
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder ackRequired(EventTransitions transitions) {
+            requireType(identifier.type().equals(ObjectType.NOTIFICATION_CLASS), "ack required");
+            this.notificationAckRequired = Objects.requireNonNull(transitions, "transitions");
+            return this;
+        }
+
+        /**
+         * Recipient_List of a Notification Class or a Notification Forwarder. Default empty: a client can add itself
+         * when the {@link ListElementPolicy} permits it. The server checks the recipients when the object is added: at
+         * most {@link ServerLimits#maxRecipientsPerClass()}, no multicast address, not an address of the server itself,
+         * and no broadcast address without {@link BACnetServer.Builder#allowBroadcastRecipients}.
+         *
+         * <p>In a Notification Class, the server's own Device object as a recipient stands for the
+         * {@linkplain LocalObject#notificationForwarder Notification Forwarder} objects of the server. A Notification
+         * Forwarder takes neither the server's own Device object nor a broadcast to every network.
+         *
+         * @param recipients the recipients; the object keeps a copy
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder recipients(List<Destination> recipients) {
+            requireType(identifier.type().equals(ObjectType.NOTIFICATION_CLASS)
+                    || identifier.type().equals(ObjectType.NOTIFICATION_FORWARDER), "recipients");
+            this.recipients = List.copyOf(recipients);
+            return this;
+        }
+
+        /**
+         * Process_Identifier_Filter of a Notification Forwarder: it forwards only the notifications with this process
+         * identifier. Default: all of them.
+         *
+         * @param processIdentifier the process identifier, 0 to 4294967295; 0 also means all
+         * @return this builder
+         * @throws IllegalArgumentException if the number is out of range, or the option does not apply to this object
+         *                                  type
+         */
+        public Builder processIdentifierFilter(long processIdentifier) {
+            requireType(identifier.type().equals(ObjectType.NOTIFICATION_FORWARDER), "process identifier filter");
+            if (processIdentifier < 0 || processIdentifier > 0xFFFF_FFFFL) {
+                throw new IllegalArgumentException("process identifier out of range 0..4294967295");
+            }
+            this.processIdentifierFilter = processIdentifier;
+            return this;
+        }
+
+        private void requireSchedule(String what) {
+            requireType(identifier.type().equals(ObjectType.SCHEDULE), what);
+        }
+
+        private static void requireValid(ScheduleRules.Problem problem) {
+            if (problem != null) {
+                throw new IllegalArgumentException(problem.text());
+            }
+        }
+
+        /**
+         * Schedule_Default of a Schedule: the value when no time value applies. Default {@link BACnetValue.Null}, which
+         * releases the priority of a commandable member.
+         *
+         * @param value a primitive value, with the datatype of the members
+         * @return this builder
+         * @throws IllegalArgumentException if the value is not primitive, or the option does not apply to this object
+         *                                  type
+         */
+        public Builder scheduleDefault(BACnetValue value) {
+            requireSchedule("schedule default");
+            if (!ScheduleRules.isPrimitive(Objects.requireNonNull(value, "value"))) {
+                throw new IllegalArgumentException("a schedule has primitive values");
+            }
+            this.scheduleDefault = value;
+            return this;
+        }
+
+        /**
+         * Weekly_Schedule of a Schedule: the time values of each day of the week. Default: no time value.
+         *
+         * @param days exactly seven days, Monday first. In one day, each time is complete and is there once. The order
+         *             of the times has no effect. The values are primitive; {@link BACnetValue.Null} means no value
+         * @return this builder
+         * @throws IllegalArgumentException if there are not seven days, a time or a value is not valid, a time is twice
+         *                                  in one day, or the option does not apply to this object type
+         */
+        public Builder weeklySchedule(List<DailySchedule> days) {
+            requireSchedule("weekly schedule");
+            if (days.size() != ScheduleRules.DAYS) {
+                throw new IllegalArgumentException("a weekly schedule has seven days, Monday first: " + days.size());
+            }
+            days.forEach(d -> requireValid(ScheduleRules.problem(d.daySchedule())));
+            this.weeklySchedule = List.copyOf(days);
+            return this;
+        }
+
+        /**
+         * Exception_Schedule of a Schedule: the time values of special days, which replace those of the week. Default
+         * empty.
+         *
+         * @param events the special events: each has a date, a period, a week-and-day pattern or a reference to a
+         *               {@linkplain LocalObject#calendar Calendar object} of this server, its time values as in
+         *               {@link #weeklySchedule}, and a priority of 1 (first) to 16
+         * @return this builder
+         * @throws IllegalArgumentException if a period, a priority, a time or a value is not valid, a time is twice in
+         *                                  one event, or the option does not apply to this object type
+         */
+        public Builder exceptionSchedule(List<SpecialEvent> events) {
+            requireSchedule("exception schedule");
+            events.forEach(e -> requireValid(ScheduleRules.problem(e)));
+            this.exceptionSchedule = List.copyOf(events);
+            return this;
+        }
+
+        /**
+         * Effective_Period of a Schedule: the dates on which the weekly schedule and the exception schedule apply.
+         * Default: always.
+         *
+         * @param period the first and the last date, both included. A date is complete, or none of its fields is
+         *               specified: no limit on that side
+         * @return this builder
+         * @throws IllegalArgumentException if a date is not complete or does not exist, or the option does not apply to
+         *                                  this object type
+         */
+        public Builder effectivePeriod(DateRange period) {
+            requireSchedule("effective period");
+            requireValid(ScheduleRules.problem(period));
+            this.effectivePeriod = period;
+            return this;
+        }
+
+        /**
+         * List_Of_Object_Property_References of a Schedule: the members, which get its value. Default none: the
+         * application reads the value with {@link BACnetServer#presentValue}.
+         *
+         * <p>The server checks the members when the object is added: at most
+         * {@link ServerLimits#maxScheduleTargets()}, no Schedule object, and no other device unless
+         * {@link BACnetServer.Builder#allowRemoteScheduleTargets} permits it. A member can be written when the network
+         * could write it: a commandable or writable Present_Value, or a writable property.
+         *
+         * @param targets the members; without a device identifier, a property of this server
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder scheduleTargets(List<DeviceObjectPropertyReference> targets) {
+            requireSchedule("schedule targets");
+            this.scheduleTargets = List.copyOf(targets);
+            return this;
+        }
+
+        /**
+         * Adds the Present_Value of an object of this server to the {@linkplain #scheduleTargets members} of a
+         * Schedule.
+         *
+         * @param object the object
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder scheduleTarget(ObjectIdentifier object) {
+            requireSchedule("schedule targets");
+            List<DeviceObjectPropertyReference> all = new ArrayList<>(scheduleTargets);
+            all.add(new DeviceObjectPropertyReference(object, PropertyIdentifier.PRESENT_VALUE, Optional.empty(),
+                    Optional.empty()));
+            this.scheduleTargets = List.copyOf(all);
+            return this;
+        }
+
+        /**
+         * Priority_For_Writing of a Schedule. Default 16, the least urgent.
+         *
+         * @param priority the slot of the priority array that the schedule writes in a commandable member
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder priorityForWriting(Priority priority) {
+            requireSchedule("priority for writing");
+            this.priorityForWriting = Objects.requireNonNull(priority, "priority");
+            return this;
+        }
+
+        /**
+         * The most urgent Priority_For_Writing that a network client can write to a Schedule. Default: the value of
+         * {@link #priorityForWriting}, so that a client can only make the schedule less urgent. The application itself
+         * has no such limit.
+         *
+         * @param priority the lowest priority number that a client can write
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder highestPriorityForWriting(Priority priority) {
+            requireSchedule("highest priority for writing");
+            this.highestPriorityForWriting = Objects.requireNonNull(priority, "priority");
+            return this;
+        }
+
+        /**
+         * Gives a Schedule the property Write_Every_Scheduled_Action. Without it, the schedule writes its members only
+         * when its value changes.
+         *
+         * @param every the first value: {@code true} to write the members at the time of each time value, also when the
+         *              value stays the same
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder writeEveryScheduledAction(boolean every) {
+            requireSchedule("write every scheduled action");
+            this.writeEveryScheduledAction = every;
+            return this;
+        }
+
+        /**
+         * Date_List of a Calendar: the dates on which its Present_Value is {@code true}. Default empty.
+         *
+         * @param entries the entries: dates, date ranges and week-and-day patterns. A field that is not specified
+         *                matches every date. Each end of a range is a complete date, or has no specified field
+         * @return this builder
+         * @throws IllegalArgumentException if an entry is not valid, or the option does not apply to this object type
+         */
+        public Builder dateList(List<CalendarEntry> entries) {
+            requireType(identifier.type().equals(ObjectType.CALENDAR), "date list");
+            entries.forEach(e -> requireValid(ScheduleRules.problem(e)));
+            this.dateList = List.copyOf(entries);
+            return this;
+        }
+
+        /**
+         * An Event Log or a Notification Forwarder that takes the events of this server only (for a forwarder:
+         * Local_Forwarding_Only TRUE). When each of these objects has this option, the server refuses the event
+         * notifications of other devices. Default: it takes them. The network cannot change this option.
+         *
+         * @return this builder
+         * @throws IllegalArgumentException if the option does not apply to this object type
+         */
+        public Builder localEventsOnly() {
+            requireType(identifier.type().equals(ObjectType.EVENT_LOG)
+                    || identifier.type().equals(ObjectType.NOTIFICATION_FORWARDER), "local events only");
+            this.localEventsOnly = true;
             return this;
         }
 
@@ -1077,7 +2185,8 @@ public final class LocalObject {
         }
 
         /**
-         * Buffer_Size of a Trend Log, in records (at least 1); at most the server's
+         * Buffer_Size of a Trend Log or a Trend Log Multiple (at least 1) or an Event Log (at least
+         * {@value LocalObject#MIN_EVENT_LOG_BUFFER_SIZE}), in records; at most the server's
          * {@link ServerLimits#maxLogBufferSize()}, checked when the object is added. Default
          * {@value #DEFAULT_BUFFER_SIZE}.
          *
@@ -1087,7 +2196,7 @@ public final class LocalObject {
          *                                  type
          */
         public Builder bufferSize(int records) {
-            requireType(identifier.type().equals(ObjectType.TREND_LOG), "buffer size");
+            requireType(isLog(), "buffer size");
             if (records < 1) {
                 throw new IllegalArgumentException("buffer size must be at least 1");
             }
@@ -1096,13 +2205,14 @@ public final class LocalObject {
         }
 
         /**
-         * Stop_When_Full TRUE: a full Trend Log refuses new records instead of overwriting the oldest.
+         * Stop_When_Full TRUE: a full log keeps its records instead of overwriting the oldest. A Trend Log or a Trend Log Multiple refuses
+         * new records. An Event Log sets its Enable property to FALSE; empty it, then enable it again.
          *
          * @return this builder
          * @throws IllegalArgumentException if the option does not apply to this object type
          */
         public Builder stopWhenFull() {
-            requireType(identifier.type().equals(ObjectType.TREND_LOG), "stop when full");
+            requireType(isLog(), "stop when full");
             this.stopWhenFull = true;
             return this;
         }
@@ -1372,6 +2482,54 @@ public final class LocalObject {
             return this;
         }
 
+        private void checkStateAlgorithms() {
+            if ((changeOfState != null || commandFailureTimeDelay != null) && eventReporting == null) {
+                throw new IllegalArgumentException("an event algorithm needs eventReporting(..)");
+            }
+            if (identifier.type().equals(ObjectType.EVENT_ENROLLMENT)) {
+                if (eventReporting == null || monitored == null || eventParameters == null) {
+                    throw new IllegalArgumentException(
+                            "an Event Enrollment needs eventReporting(..), monitors(..) and eventParameters(..)");
+                }
+                return;
+            }
+            if (timeDelayNormal != null && outOfRange == null && changeOfState == null
+                    && commandFailureTimeDelay == null) {
+                throw new IllegalArgumentException("timeDelayNormal(..) needs an event algorithm");
+            }
+            if (changeOfState == null) {
+                return;
+            }
+            boolean binary = isBinary(identifier.type());
+            if (binary && (changeOfState.alarmValues().size() != 1 || !changeOfState.faultValues().isEmpty())) {
+                throw new IllegalArgumentException("a binary object has one alarm value and no fault value");
+            }
+            int first = binary ? 0 : 1;
+            int last = binary ? 1 : numberOfStates;
+            for (List<Integer> states : List.of(changeOfState.alarmValues(), changeOfState.faultValues())) {
+                for (int s : states) {
+                    if (s < first || s > last) {
+                        throw new IllegalArgumentException("state out of range " + first + ".." + last + ": " + s);
+                    }
+                }
+            }
+        }
+
+        private void checkTrend(boolean fed) {
+            if ((logInterval != null || alignIntervals) && fed) {
+                throw new IllegalArgumentException("a log interval needs logDeviceObjectProperty(..)");
+            }
+            if (alignIntervals && (logInterval == null || intervalOffset.compareTo(logInterval) >= 0)) {
+                throw new IllegalArgumentException("interval offset must be shorter than the log interval");
+            }
+            if ((startTime != null || stopTime != null) && fed) {
+                throw new IllegalArgumentException("a log window needs logDeviceObjectProperty(..)");
+            }
+            if (logsChanges && (fed || logInterval != null)) {
+                throw new IllegalArgumentException("logChanges() needs logDeviceObjectProperty(..) and no log interval");
+            }
+        }
+
         /**
          * Builds the object.
          *
@@ -1383,16 +2541,22 @@ public final class LocalObject {
             if (outOfRange != null && eventReporting == null) {
                 throw new IllegalArgumentException("the out-of-range algorithm needs eventReporting(..)");
             }
-            if (t.equals(ObjectType.TREND_LOG)) {
-                if ((logInterval != null || alignIntervals) && logObject == null) {
-                    throw new IllegalArgumentException("a log interval needs logDeviceObjectProperty(..)");
-                }
-                if (alignIntervals && (logInterval == null || intervalOffset.compareTo(logInterval) >= 0)) {
-                    throw new IllegalArgumentException("interval offset must be shorter than the log interval");
-                }
-                if ((startTime != null || stopTime != null) && logObject == null) {
-                    throw new IllegalArgumentException("a log window needs logDeviceObjectProperty(..)");
-                }
+            checkStateAlgorithms();
+            if (t.equals(ObjectType.ALERT_ENROLLMENT)
+                    && (eventReporting == null || !eventReporting.eventType().equals(EventType.EXTENDED))) {
+                throw new IllegalArgumentException(
+                        "an Alert Enrollment needs eventReporting(..) with the event type extended");
+            }
+            if (t.equals(ObjectType.EVENT_LOG) && bufferSize < MIN_EVENT_LOG_BUFFER_SIZE) {
+                throw new IllegalArgumentException("the buffer size of an Event Log is at least "
+                        + MIN_EVENT_LOG_BUFFER_SIZE);
+            }
+            if (isTrend()) {
+                checkTrend(t.equals(ObjectType.TREND_LOG) && logMembers.isEmpty());
+            }
+            if (highestPriorityForWriting != null
+                    && highestPriorityForWriting.level() > priorityForWriting.level()) {
+                throw new IllegalArgumentException("the priority for writing is above the highest one allowed");
             }
             if (!isPoint(t)) {
                 if (presentValue != null || relinquishDefault != null) {
@@ -1426,6 +2590,9 @@ public final class LocalObject {
             return o;
         }
     }
+
+    private static final BACnetValue.Date ANY_DATE = new BACnetValue.Date(BACnetValue.Date.UNSPECIFIED,
+            BACnetValue.Date.UNSPECIFIED, BACnetValue.Date.UNSPECIFIED, BACnetValue.Date.UNSPECIFIED);
 
     /** Properties every object manages itself, and the special identifiers of ReadPropertyMultiple. */
     private static final Set<PropertyIdentifier> RESERVED = Set.of(PropertyIdentifier.OBJECT_IDENTIFIER,
